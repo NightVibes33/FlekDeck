@@ -10,6 +10,36 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct FailedInstallAlertModifier: ViewModifier {
+    @Binding var item: InstallItem?
+    let delete: (InstallItem) -> Void
+
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { item != nil },
+            set: { presented in
+                if !presented {
+                    item = nil
+                }
+            }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "lc.flek.installFailedTitle".loc,
+            isPresented: isPresented,
+            presenting: item
+        ) { item in
+            Button("lc.common.delete".loc, role: .destructive) {
+                delete(item)
+            }
+        } message: { item in
+            Text(item.installState.errorMessage ?? "lc.flek.installFailedGeneric".loc)
+        }
+    }
+}
+
 private extension View {
     /// The two-layer shadow used on the installer's bottom-bar controls: a soft
     /// ambient shadow plus a tighter contact shadow for contrast over the blur.
@@ -494,18 +524,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } message: {
             Text(errorInfo)
         }
-        .alert("lc.flek.installFailedTitle".loc, isPresented: Binding(
-            get: { failedInstallItem != nil },
-            set: { if !$0 { failedInstallItem = nil } }
-        ), presenting: failedInstallItem) { item in
-            Button("lc.common.delete".loc, role: .destructive) {
-                installQueue.dismissFailed(item)
-                failedInstallItem = nil
-                rebuildOrderedHomeItems()
-            }
-        } message: { item in
-            Text(item.installState.errorMessage ?? "lc.flek.installFailedGeneric".loc)
-        }
+            .modifier(FailedInstallAlertModifier(
+            item: $failedInstallItem,
+            delete: deleteFailedInstallItem
+        ))
         .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
             Task { await startInstallApp(fileUrls[0]) }
         }, onDismiss: {
@@ -2377,6 +2399,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         try await installIpaFile(fileURL, item: item)
+    }
+
+    private func deleteFailedInstallItem(_ item: InstallItem) {
+        installQueue.dismissFailed(item)
+        failedInstallItem = nil
+        rebuildOrderedHomeItems()
     }
 
     func promptForGeneratedIconStyle() async -> GeneratedIconStyle? {
