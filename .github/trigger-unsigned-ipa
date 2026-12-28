@@ -1,2 +1,2 @@
-trigger: tiktok-native-bar-overlay-v74
-reason: remove TikTok selected-child safe-area reflow and root manipulation; keep feed untouched and visually align only TikTok native TTK tab bar from live hosted geometry
+trigger: clean-shell-updates-ipa-20261227
+reason: build the unsigned IPA for temp/clean-shell-updates after completing credits and signing updates
