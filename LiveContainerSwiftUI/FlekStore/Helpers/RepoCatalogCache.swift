@@ -163,6 +163,8 @@ final class FlekCatalogListModel: ObservableObject {
     private var hasNext = true
     private var pages = Set<[Int]>()
     private var retryRefresh = false
+    private var activeRemoteQuery = ""
+    private var sourceSelected = true
 
     var visibleApps: [FSAppModel] {
         guard case .custom = repository else { return apps }
@@ -194,11 +196,16 @@ final class FlekCatalogListModel: ObservableObject {
     }
 
     func selectCategory(_ value: String?) {
-        guard value != selectedCategoryID else { return }
+        guard sourceSelected, value != selectedCategoryID else { return }
         selectedCategoryID = value
         invalidate(clear: true)
         let expected = epoch
-        Task { if expected == epoch { await fetchApps() } }
+        isLoading = true
+        Task {
+            guard expected == epoch else { return }
+            isLoading = false
+            await fetchApps()
+        }
     }
 
     private func invalidate(clear: Bool) {
@@ -214,45 +221,84 @@ final class FlekCatalogListModel: ObservableObject {
         }
     }
 
-    func clearCatalogue() { invalidate(clear: true) }
+    func clearCatalogue() {
+        invalidate(clear: true)
+        sourceSelected = false
+        hasNext = false
+    }
 
     func resetAndFetchApps() async {
         invalidate(clear: true)
+        sourceSelected = true
+        activeRemoteQuery = searchQuery
         await fetchApps()
     }
 
-    func switchRepository(to source: RepositorySource) async {
+    /// A source transition invalidates the old page synchronously rather than
+    /// letting an older view task run after a newer selection.
+    func selectRepository(_ source: RepositorySource) {
         invalidate(clear: true)
+        sourceSelected = true
         repository = source
+        activeRemoteQuery = ""
         searchQuery = ""
         selectedCategoryID = nil
+        isLoading = true
         let token = epoch
+        Task { [weak self] in
+            await self?.completeSelection(to: source, token: token)
+        }
+    }
+
+    private func completeSelection(to source: RepositorySource, token: UInt64) async {
+        guard sourceSelected, token == epoch, source == repository else { return }
+        defer { if token == epoch { isLoading = false } }
         if case .custom(let url) = source {
             let disk = await Task.detached(priority: .userInitiated) { RepoCatalogCache.shared.cachedApps(for: url) }.value
             guard token == epoch, !Task.isCancelled else { return }
             if let disk { apps = disk }
         }
-        await refreshCurrentRepository()
+        isLoading = false
+        await load(replacing: true)
+    }
+
+    /// A custom source is searched locally; typing must not invalidate its
+    /// pending catalog fetch. Built-in queries take their own generation.
+    func queryDidChange() {
+        guard sourceSelected, repository == .flekstore, searchQuery != activeRemoteQuery else { return }
+        activeRemoteQuery = searchQuery
+        invalidate(clear: true)
+        let token = epoch
+        isLoading = true
+        Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            guard let self, token == self.epoch else { return }
+            self.isLoading = false
+            await self.fetchApps()
+        }
     }
 
     func refreshCurrentRepository() async {
+        guard sourceSelected else { return }
         // The previous page/cursor stays intact until the replacement succeeds.
         invalidate(clear: false)
         await load(replacing: true)
     }
 
     func fetchApps() async {
+        guard sourceSelected, !isLoading else { return }
         if retryRefresh { await refreshCurrentRepository(); return }
         guard hasNext else { return }
         await load(replacing: false)
     }
 
     private func load(replacing: Bool) async {
-        guard !isLoading else { return }
+        guard sourceSelected, !isLoading else { return }
         let token = epoch, source = repository, filter = selectedCategoryID, query = searchQuery
         let showAdult = isAdult
         func current() -> Bool {
-            token == epoch && source == repository && filter == selectedCategoryID && query == searchQuery && !Task.isCancelled
+            sourceSelected && token == epoch && source == repository && filter == selectedCategoryID
+                && (source != .flekstore || query == searchQuery) && !Task.isCancelled
         }
         isLoading = true
         errorMessage = nil
@@ -291,10 +337,15 @@ final class FlekCatalogListModel: ObservableObject {
                         return
                     }
                     // Reject broken pagination rather than repeatedly requesting the same page.
-                    guard history.insert(rows.map(\.id)).inserted else { throw URLError(.cannotParseResponse) }
+                    guard history.insert(rows.map(\.id).sorted()).inserted else { throw URLError(.cannotParseResponse) }
                     page += 1
                     let visible = rows.filter { (showAdult || $0.app_isAdult != 1) && existing.insert($0.id).inserted }
-                    if visible.isEmpty { continue }
+                    if visible.isEmpty {
+                        // Preserve progress through successfully skipped pages
+                        // when appending, so a retry resumes at the failed page.
+                        if !replacing { nextPage = page; pages = history }
+                        continue
+                    }
                     if replacing { apps = visible } else { apps.append(contentsOf: visible) }
                     nextPage = page
                     pages = history

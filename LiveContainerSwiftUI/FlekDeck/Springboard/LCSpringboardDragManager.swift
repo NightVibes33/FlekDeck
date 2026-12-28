@@ -28,6 +28,7 @@ final class LCDragOperation {
     /// moves to yet another page (undo previous cascade before doing a new one).
     var savedState: [[FlekHomeItem]]?
     var originalPages: [[FlekHomeItem]] = []
+    var isSettling = false
 
     init(item: FlekHomeItem, placeholderView: UIView, dragOffset: CGSize,
          originalPage: Int, originalIndex: Int) {
@@ -77,7 +78,7 @@ final class LCSpringboardDragManager {
     // MARK: - Begin
 
     private func beginDrag(_ gesture: UILongPressGestureRecognizer) {
-        guard let vc = viewController else { return }
+        guard let vc = viewController, currentOperation == nil else { return }
 
         feedbackGenerator.prepare()
 
@@ -101,7 +102,8 @@ final class LCSpringboardDragManager {
         if !vc.isInEditMode {
             let isDefaultApp: Bool
             if let iconCell = hitIconCell,
-               let indexPath = pageCell.collectionView.indexPath(for: iconCell) {
+               let indexPath = pageCell.collectionView.indexPath(for: iconCell),
+               pageCell.items.indices.contains(indexPath.item) {
                 let item = pageCell.items[indexPath.item]
                 if case .defaultApp = item { isDefaultApp = true } else { isDefaultApp = false }
             } else {
@@ -198,7 +200,7 @@ final class LCSpringboardDragManager {
         // Find current page cell
         guard let pageCell = vc.visiblePageCell(forPage: op.currentPage) else { return }
         let touchInPage = gesture.location(in: pageCell.collectionView)
-        guard let layout = pageCell.collectionView.collectionViewLayout as? UICollectionViewFlowLayout else { return }
+        guard pageCell.collectionView.collectionViewLayout is UICollectionViewFlowLayout else { return }
 
         let appsPerRow = LCSpringboardPageCell.columns(forPageSize: pageCell.bounds.size)
 
@@ -299,6 +301,18 @@ final class LCSpringboardDragManager {
 
         cancelPageScrollTimer()
 
+        // A parent list change during the gesture supersedes the old drag
+        // snapshot. Never publish stale membership or overwrite an external
+        // same-count order change as the user's drag lands.
+        if let pending = vc.pendingItems {
+            if pending.map(\.id) != vc.flatItems.map(\.id) {
+                cancelDrag()
+                return
+            }
+            // Same identities: take their latest models before persisting.
+            vc.replaceItemsKeepingLayout(pending)
+        }
+        op.isSettling = true
         let before = op.originalPages.map { $0.map(\.id) }
         let after = vc.pages.map { $0.map(\.id) }
         if before != after {
@@ -332,6 +346,8 @@ final class LCSpringboardDragManager {
                 op.placeholderView.transform = .identity
                 op.placeholderView.frame = convertedFrame
             }, completion: { _ in
+                // An editing exit may cancel the drop before this runs.
+                guard self.currentOperation === op else { return }
                 // Only unhide the dragged cell and clear state in completion
                 targetCell.contentView.isHidden = false
                 op.placeholderView.removeFromSuperview()
@@ -345,6 +361,8 @@ final class LCSpringboardDragManager {
                 // The icon has landed, so a page it was the last one on is
                 // now a page with nothing on it: close it up.
                 vc.collapseEmptyPagesAfterDrag()
+                vc.refreshVisibleItems()
+                vc.view.setNeedsLayout()
             })
         } else {
             op.placeholderView.removeFromSuperview()
@@ -354,34 +372,40 @@ final class LCSpringboardDragManager {
             }
             vc.applyPendingItemsIfNeeded()
             vc.collapseEmptyPagesAfterDrag()
+            vc.refreshVisibleItems()
+            vc.view.setNeedsLayout()
         }
     }
 
-    private func cancelDrag() {
+    func cancelDrag() {
         guard let vc = viewController, let op = currentOperation else { return }
         cancelPageScrollTimer()
         op.placeholderView.removeFromSuperview()
         currentOperation = nil
-        vc.pages = op.originalPages
+        if !op.isSettling { vc.pages = op.originalPages }
         for cell in vc.outerCollectionView.visibleCells {
             (cell as? LCSpringboardPageCell)?.draggedItemId = nil
         }
         vc.outerCollectionView.reloadData()
-        vc.scrollToPage(op.originalPage, animated: false)
+        if !op.isSettling { vc.scrollToPage(op.originalPage, animated: false) }
         vc.applyPendingItemsIfNeeded()
+        vc.refreshVisibleItems()
+        vc.view.setNeedsLayout()
     }
 
     // MARK: - Page scroll timer (cross-page drag)
 
     private func startPageScrollTimer(direction: Int) {
         cancelPageScrollTimer()
-        pageScrollTimer = Timer.scheduledTimer(
+        let timer = Timer(
             timeInterval: pageScrollDelay,
             target: self,
             selector: #selector(pageScrollTimerFired(_:)),
             userInfo: direction,
             repeats: false
         )
+        pageScrollTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func cancelPageScrollTimer() {
@@ -400,6 +424,7 @@ final class LCSpringboardDragManager {
     @objc private func pageScrollTimerFired(_ timer: Timer) {
         guard let vc = viewController,
               let op = currentOperation,
+              vc.pages.indices.contains(op.currentPage),
               let direction = timer.userInfo as? Int else { return }
 
         pageScrollTimer = nil
@@ -463,9 +488,20 @@ final class LCSpringboardDragManager {
               op.needsUpdate,
               op.currentPage == pageIndex else { return }
 
+        guard vc.pages.indices.contains(pageIndex),
+              let index = vc.pages[pageIndex].firstIndex(where: { $0.id == op.itemId }) else { return }
         pageCell.items = vc.pages[pageIndex]
-        // The dragged item was appended last, so its index is count - 1
-        op.currentIndex = pageCell.collectionView(pageCell.collectionView, numberOfItemsInSection: 0) - 1
+        op.currentIndex = index
         op.needsUpdate = false
+    }
+
+    /// Adjacent pages can already have had willDisplay before the move.
+    /// Adopt the destination when the animated scroll settles in that case.
+    func finishPendingPageScroll() {
+        guard let vc = viewController, let op = currentOperation, op.needsUpdate,
+              let pageCell = vc.visiblePageCell(forPage: op.currentPage) else { return }
+        adoptDragOnVisiblePage(pageCell, pageIndex: op.currentPage)
+        pageCell.draggedItemId = op.itemId
+        pageCell.collectionView.reloadData()
     }
 }

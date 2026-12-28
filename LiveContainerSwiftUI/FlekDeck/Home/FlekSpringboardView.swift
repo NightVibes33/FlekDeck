@@ -25,6 +25,8 @@ struct FlekSpringboardView<Menu: View>: View {
     var scrollToPage: Binding<Int?> = .constant(nil)
     @ViewBuilder var contextMenu: (FlekHomeItem) -> Menu
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @State private var currentPage = 0
     @State private var dragStartPages: [[FlekHomeItem]] = []
     @State private var draggedItem: FlekHomeItem?
@@ -138,7 +140,10 @@ struct FlekSpringboardView<Menu: View>: View {
                 }
                 .animation(.easeInOut(duration: 0.2), value: isEditing)
             }
-            .onAppear { loadPageSizes() }
+            .onAppear {
+                loadPageSizes()
+            }
+            .onDisappear { cancelEdgeTimer() }
             .onChange(of: isEditing) { editing in
                 if editing {
                     // Entering edit mode: paginate and pad each page to perPage with placeholders
@@ -150,17 +155,9 @@ struct FlekSpringboardView<Menu: View>: View {
                     }
                     editPages = raw.map { padPage($0, toSize: perPage) }
                 } else {
-                    // Exiting edit mode: trim trailing all-placeholder pages, save, flatten
-                    var pages = editPages
-                    while pages.count > 1,
-                          let last = pages.last,
-                          last.allSatisfy(\.isPlaceholder) {
-                        pages.removeLast()
-                    }
-                    savePageSizes(from: pages)
-                    items = pages.flatMap { $0 }
-                    // Persist order so placeholder positions survive rebuilds
-                    onDropCompleted()
+                    // Successful drag-end already saves the order and page sizes.
+                    // Opening/closing Edit without dragging must not change sort
+                    // or overwrite a parent update received during this screen.
                     editPages = []
                     edgeScrollTimer?.invalidate()
                     edgeScrollTimer = nil
@@ -236,7 +233,8 @@ struct FlekSpringboardView<Menu: View>: View {
                 // iteration so it doesn't compete with the layout
                 // transaction that rebuilt the grid content.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    withAnimation(.smooth(duration: 0.45)) {
+                    guard displayPages.indices.contains(page) else { return }
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.45)) {
                         currentPage = page
                     }
                 }
@@ -296,14 +294,19 @@ struct FlekSpringboardView<Menu: View>: View {
 
     private func startEdgeTimer(direction: Int) {
         guard edgeScrollTimer == nil else { return }
-        edgeScrollTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: false) { _ in
+        let timer = Timer(timeInterval: 0.7, repeats: false) { _ in
             let nextPage = currentPage + direction
-            guard nextPage >= 0 else { edgeScrollTimer = nil; return }
-            withAnimation {
+            edgeScrollTimer = nil
+            let hasTrailingTarget = editPages.last?.allSatisfy(\.isPlaceholder) == true
+            let maxPage = max(0, editPages.count - (hasTrailingTarget ? 1 : 0))
+            guard isEditing, draggedItem != nil, nextPage >= 0,
+                  nextPage <= maxPage else { return }
+            withAnimation(reduceMotion ? nil : .default) {
                 currentPage = nextPage
             }
-            edgeScrollTimer = nil
         }
+        edgeScrollTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func cancelEdgeTimer() {
@@ -337,6 +340,7 @@ struct FlekSpringboardView<Menu: View>: View {
                             // part of the DraggableView's snapshot.
                             FlekAppCard(
                                 title: title(for: item),
+                                iconTint: tint(for: item),
                                 isNew: newDot(for: item),
                                 showsSingleModeBadge: singleBadge(for: item),
                                 isEditing: true,
@@ -391,9 +395,12 @@ struct FlekSpringboardView<Menu: View>: View {
                                 .frame(width: 24, height: 24)
                                 .background(Circle().fill(Color(white: 0.85)))
                                 .overlay(Circle().strokeBorder(Color.black.opacity(0.15), lineWidth: 0.5))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .offset(x: -6, y: -6)
+                        .accessibilityLabel(Text(verbatim: NSLocalizedString("Remove", comment: "Home edit action") + ": " + title(for: item)))
+                        .offset(x: -16, y: -16)
                         .transition(.scale.combined(with: .opacity))
                     }
                 }
@@ -413,6 +420,7 @@ struct FlekSpringboardView<Menu: View>: View {
     private func editCard(for item: FlekHomeItem, cardHeight: CGFloat) -> some View {
         FlekAppCard(
             title: title(for: item),
+            iconTint: tint(for: item),
             isNew: newDot(for: item),
             showsSingleModeBadge: singleBadge(for: item),
             isEditing: true,
@@ -449,6 +457,7 @@ struct FlekSpringboardView<Menu: View>: View {
         } label: {
             FlekAppCard(
                 title: title(for: item),
+                iconTint: tint(for: item),
                 isNew: newDot(for: item),
                 showsSingleModeBadge: singleBadge(for: item),
                 isEditing: false,
@@ -467,6 +476,12 @@ struct FlekSpringboardView<Menu: View>: View {
     }
 
     // MARK: - Helpers
+
+    private func tint(for item: FlekHomeItem) -> Color? {
+        guard dynamicColors, case .installed(let app) = item,
+              let color = FlekHomeIconTint.color(for: app, dark: darkModeIcon) else { return nil }
+        return Color(uiColor: color)
+    }
 
     @ViewBuilder
     private func iconView(for item: FlekHomeItem) -> some View {
@@ -525,14 +540,19 @@ struct FlekSpringboardView<Menu: View>: View {
         guard !array.isEmpty else { return [[]] }
         var result: [[T]] = []
         var offset = 0
-        for size in sizes where offset < array.count {
-            let end = min(offset + size, array.count)
-            result.append(Array(array[offset ..< end]))
-            offset = end
+        for size in sizes where size > 0 && offset < array.count {
+            let end = offset + min(size, array.count - offset)
+            // A saved page from a larger window may no longer fit. Split its
+            // entire contents rather than silently dropping overflow on pad.
+            while offset < end {
+                let next = offset + min(max(1, fallbackSize), end - offset)
+                result.append(Array(array[offset ..< next]))
+                offset = next
+            }
         }
         // Remaining items (new installs) go into additional pages
         while offset < array.count {
-            let end = min(offset + fallbackSize, array.count)
+            let end = offset + min(max(1, fallbackSize), array.count - offset)
             result.append(Array(array[offset ..< end]))
             offset = end
         }
@@ -553,6 +573,8 @@ struct FlekSpringboardView<Menu: View>: View {
         if let sizes = LCUtils.appGroupUserDefault.array(forKey: FlekDeckKeys.homeScreenPageSizes) as? [Int],
            !sizes.isEmpty {
             customPageSizes = sizes
+        } else {
+            customPageSizes = []
         }
     }
 }
@@ -650,7 +672,10 @@ struct SpringboardReorderDelegate: DropDelegate {
             }
         }
         guard fromPage >= 0, fromIdx >= 0 else { return }
-        guard let toIdx = pages[pageIndex].firstIndex(where: { $0.id == item.id }) else { return }
+        // A virtual last page creates fresh placeholder identities when it
+        // becomes real. Resolve an empty target by vacancy, never its old UUID.
+        guard let toIdx = pages[pageIndex].firstIndex(where: { $0.id == item.id })
+            ?? (item.isPlaceholder ? pages[pageIndex].firstIndex(where: \.isPlaceholder) : nil) else { return }
 
         // For cross-page moves onto a placeholder, snap to the first
         // available placeholder so the item fills the earliest empty

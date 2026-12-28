@@ -38,7 +38,7 @@ struct AppRepositoryListView: View {
                         Button(action: addRepository) {
                             HStack(spacing: 4) {
                                 Image(systemName: "plus.circle.fill")
-                                Text("Add").fontWeight(.semibold)
+                                Text("lc.flek.addSource".loc).fontWeight(.semibold)
                             }
                             .padding(.vertical, 6)
                             .padding(.horizontal, 12)
@@ -53,10 +53,19 @@ struct AppRepositoryListView: View {
                     
                     // MARK: - App list
                     List {
-                        ForEach(repos.indices, id: \.self) { index in
-                            AppRepositoryRow(repo: repos[index])
-                                .contentShape(Rectangle())
-                                .onTapGesture { select(at: index) }
+                        ForEach(repos) { repo in
+                            Button {
+                                if let index = repos.firstIndex(where: { $0.id == repo.id }) {
+                                    select(at: index)
+                                }
+                            } label: {
+                                AppRepositoryRow(repo: repo)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(repo.isSelected ? .isSelected : [])
+                            .deleteDisabled(repo.sourceURL == "Default app catalog")
+                            .moveDisabled(repo.sourceURL == "Default app catalog")
                         }
                         .onDelete { indexSet in
                             let deletable = indexSet.filter { repos.indices.contains($0) && repos[$0].sourceURL != "Default app catalog" }
@@ -91,7 +100,7 @@ struct AppRepositoryListView: View {
                         ProgressView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .blue))
                             .scaleEffect(1.5)
-                        Text("Adding repository...")
+                        Text("lc.sources.loading".loc)
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
@@ -111,12 +120,13 @@ struct AppRepositoryListView: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .accessibilityLabel(Text("lc.common.close".loc))
                 }
             }
             .onAppear { loadRepos() }
             .environment(\.editMode, $editMode)
-            .alert("Repository Error", isPresented: $showError) {
-                Button("OK", role: .cancel) { }
+            .alert("lc.common.error".loc, isPresented: $showError) {
+                Button("lc.common.ok".loc, role: .cancel) { }
             } message: {
                 Text(errorMessage)
             }
@@ -153,6 +163,11 @@ struct AppRepositoryListView: View {
                     showErrorOnMain(String(localized: "Source already added")); return
                 }
                 repos.append(result)
+                if !repos.contains(where: { $0.isSelected }),
+                   let index = repos.firstIndex(where: { $0.id == result.id }) {
+                    repos[index].isSelected = true
+                    onSelect?(repos[index])
+                }
                 saveRepos()
                 if newRepoURL == draft { newRepoURL = "" }
             } catch { showErrorOnMain(error.localizedDescription) }
@@ -202,6 +217,7 @@ struct AppRepositoryRow: View {
                 .scaledToFit()
                 .frame(width: 40, height: 40)
                 .cornerRadius(8)
+                .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 4) {
                 Text(repo.name)
@@ -217,6 +233,7 @@ struct AppRepositoryRow: View {
             if repo.isSelected {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(.blue)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.vertical, 6)

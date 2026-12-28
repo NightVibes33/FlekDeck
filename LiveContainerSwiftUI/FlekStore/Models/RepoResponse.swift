@@ -32,7 +32,12 @@ struct RepoResponse: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        apps = try container.decode([RepoEntry].self, forKey: .apps).compactMap(\.app)
+        let entries = try container.decode([RepoEntry].self, forKey: .apps)
+        apps = entries.compactMap(\.app)
+        guard entries.isEmpty || !apps.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .apps, in: container,
+                debugDescription: "Catalog contains no decodable app records")
+        }
     }
 }
 

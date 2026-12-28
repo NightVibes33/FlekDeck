@@ -37,6 +37,16 @@ struct LCSpringboardRepresentable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: LCSpringboardViewController, context: Context) {
         vc.loadViewIfNeeded()
+        // The newest SwiftUI closures must be installed before any update that
+        // can publish a layout or editing change back through the bindings.
+        vc.onTap = onTap
+        vc.onDelete = onDelete
+        vc.onReorder = { [self] newItems in
+            items = newItems
+            onReorder()
+        }
+        vc.onEditingChanged = { editing in isEditing = editing }
+        vc.contextMenuProvider = contextMenuProvider
         // Always store the latest items so viewWillAppear can catch up
         // after being hidden behind a fullScreenCover.
         vc.pendingItems = items
@@ -56,10 +66,12 @@ struct LCSpringboardRepresentable: UIViewControllerRepresentable {
         // what was true when it was dequeued -- which is also how a cell that
         // read its icon at a bad moment stays blank.
         let signature = items.map(\.displaySignature).joined(separator: "\u{1}")
+        if !repaginated && !vc.dragManager.isDragging {
+            // Even a visually identical replacement can represent a newer
+            // model instance; actions must resolve against that replacement.
+            vc.replaceItemsKeepingLayout(items)
+        }
         if vc.displaySignature != signature {
-            if !repaginated && !vc.dragManager.isDragging {
-                vc.replaceItemsKeepingLayout(items)
-            }
             // Recorded as drawn only once it has been: behind a cover there are
             // no cells to reach, and `viewWillAppear` picks it up instead.
             if repaginated || vc.refreshVisibleItems() {
@@ -72,35 +84,21 @@ struct LCSpringboardRepresentable: UIViewControllerRepresentable {
             vc.setEditing(isEditing)
         }
 
-        // Dark mode icon
+        // Refresh in place; a reload can destroy the visible page during a drag.
         if vc.darkModeIcon != darkModeIcon {
             vc.darkModeIcon = darkModeIcon
-            vc.outerCollectionView?.reloadData()
+            vc.refreshVisibleItems()
         }
 
         // Install progress (the VC observes the queue directly for
         // frequent progress ticks; this call handles structural changes)
         vc.updateInstallProgress()
 
-        // Closures that may have captured new state
-        vc.onTap = onTap
-        vc.onDelete = onDelete
-        vc.onReorder = { [self] newItems in
-            items = newItems
-            onReorder()
-        }
-        vc.onEditingChanged = { editing in
-            isEditing = editing
-        }
-        vc.contextMenuProvider = contextMenuProvider
-
         // Scroll-to-page request from SwiftUI
         if let page = scrollToPage {
+            vc.scheduleScrollToPage(page)
             DispatchQueue.main.async {
-                scrollToPage = nil
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                vc.scrollToPage(page)
+                if scrollToPage == page { scrollToPage = nil }
             }
         }
     }

@@ -25,6 +25,7 @@ struct FlekHomeListView<Menu: View>: View {
     var showsSingleBadge: (LCAppModel) -> Bool = { _ in false }
     @ViewBuilder var contextMenu: (FlekHomeItem) -> Menu
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var draggedItem: FlekHomeItem?
     @State private var dragStartOrder: [String] = []
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
@@ -39,6 +40,7 @@ struct FlekHomeListView<Menu: View>: View {
     /// exiting — the layer is hidden immediately via opacity, but stays mounted
     /// briefly so its teardown doesn't hitch the exit animation.
     @State private var dragMounted = false
+    @State private var editTransitionGeneration: UInt = 0
 
     /// Installed + default app rows (installing rows and grid placeholders are
     /// handled separately). The same set is used in both modes so each row
@@ -90,19 +92,28 @@ struct FlekHomeListView<Menu: View>: View {
         }
         .ignoresSafeArea(edges: [.top, .bottom])
         }
+        .onAppear { dragMounted = isEditing }
         .onChange(of: isEditing) { editing in
-            if editing {
-                // Mount the drag layer only after the enter animation plays.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
-                    if isEditing { dragMounted = true }
-                }
+            editTransitionGeneration &+= 1
+            let generation = editTransitionGeneration
+            if reduceMotion {
+                dragMounted = editing
             } else {
-                // Already hidden via opacity below; keep it mounted a beat so
-                // its teardown doesn't hitch the exit animation.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    if !isEditing { dragMounted = false }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (editing ? 0.30 : 0.35)) {
+                    guard editTransitionGeneration == generation, isEditing == editing else { return }
+                    dragMounted = editing
                 }
             }
+        }
+        .onChange(of: reduceMotion) { enabled in
+            if enabled {
+                editTransitionGeneration &+= 1
+                dragMounted = isEditing
+            }
+        }
+        .onDisappear {
+            editTransitionGeneration &+= 1
+            dragMounted = false
         }
     }
 
@@ -131,17 +142,18 @@ struct FlekHomeListView<Menu: View>: View {
         // Animate this row's own layout on the edit toggle (delete button in,
         // content shifting, badge/handle swap). Scoped to the row so the drag
         // overlay's show/hide below is not swept into the same animation.
-        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: isEditing)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isEditing)
         // Hide the native row when the drag overlay is covering it (or while
         // it is the one being dragged), so the two glass backgrounds never
         // stack and tint the cell — exactly one layer paints the background.
-        .opacity(draggedItem?.id == item.id || (dragMounted && isEditing) ? 0 : 1)
+        .opacity(draggedItem?.id == item.id || (item.isDraggable && dragMounted && isEditing) ? 0 : 1)
         .overlay {
             if dragMounted && item.isDraggable {
                 DraggableView(
                     preview: { editRow(for: item) },
                     dropView: { rowDropPlaceholder() },
                     itemProvider: { item.getItemProvider() },
+                    isBeingDragged: draggedItem?.id == item.id,
                     onDragWillBegin: {
                         dragStartOrder = items.map(\.id)
                         draggedItem = item
@@ -173,6 +185,7 @@ struct FlekHomeListView<Menu: View>: View {
                 // exit (no fade) so the row's morph plays uncovered.
                 .opacity(isEditing ? 1 : 0)
                 .allowsHitTesting(isEditing)
+                .accessibilityHidden(!isEditing)
                 .animation(nil, value: isEditing)
             }
         }

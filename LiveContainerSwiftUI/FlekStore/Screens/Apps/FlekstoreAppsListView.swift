@@ -32,7 +32,7 @@ struct FlekstoreAppsListView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                if viewModel.repository == .flekstore {
+                if selectedRepo != nil && viewModel.repository == .flekstore {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 8) {
                             CategoryButton(
@@ -64,7 +64,13 @@ struct FlekstoreAppsListView: View {
                 }
 
                 Group {
-                    if viewModel.apps.isEmpty && viewModel.isLoading {
+                    if selectedRepo == nil {
+                        VStack(spacing: 12) {
+                            Text("No sources added").foregroundStyle(.secondary)
+                            Button("lc.flek.addSource".loc) { showRepositorySheet = true }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if viewModel.apps.isEmpty && viewModel.isLoading {
                         ProgressView("Loading apps…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let error = viewModel.errorMessage, viewModel.apps.isEmpty {
@@ -79,7 +85,11 @@ struct FlekstoreAppsListView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         List {
-                            if viewModel.visibleApps.isEmpty { Text("No apps in this source").foregroundStyle(.secondary) }
+                            if viewModel.visibleApps.isEmpty && !viewModel.isLoading {
+                                Text(viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? String(localized: "No apps in this source") : "lc.flek.noResults".loc)
+                                    .foregroundStyle(.secondary)
+                            }
                             ForEach(viewModel.visibleApps) { app in
                                 AppRow(
                                     app: app,
@@ -87,7 +97,7 @@ struct FlekstoreAppsListView: View {
                                     isCustomRepository: viewModel.repository != .flekstore
                                 )
                                 .onAppear {
-                                    if app == viewModel.apps.last && viewModel.errorMessage == nil {
+                                    if app.id == viewModel.visibleApps.last?.id && viewModel.errorMessage == nil {
                                         Task { await viewModel.fetchApps() }
                                     }
                                 }
@@ -115,11 +125,7 @@ struct FlekstoreAppsListView: View {
                 placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Search by app name"
             )
-            .onChange(of: viewModel.searchQuery) { _ in
-                if viewModel.repository == .flekstore {
-                    Task { await viewModel.resetAndFetchApps() }
-                }
-            }
+            .onChange(of: viewModel.searchQuery) { _ in viewModel.queryDidChange() }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
@@ -140,6 +146,7 @@ struct FlekstoreAppsListView: View {
                                     Text(repo.name)
                                 }
                                 .tag(repo.sourceURL)
+                                .accessibilityAddTraits(repo.isSelected ? .isSelected : [])
                             }
                         }
                         Divider()
@@ -180,7 +187,7 @@ struct FlekstoreAppsListView: View {
         .onAppear {
             Task {
                 if let repo = await loadRepos() {
-                    switchRepository(repo)
+                    selectRepository(repo)
                 } else {
                     viewModel.clearCatalogue()
                 }
@@ -203,17 +210,9 @@ struct FlekstoreAppsListView: View {
     }
 
     private func switchRepository(_ repo: AppRepository) {
-        viewModel.searchQuery = ""
-
-        if repo.sourceURL == "Default app catalog" {
-            viewModel.repository = .flekstore
-        } else {
-            viewModel.repository = .custom(url: repo.sourceURL)
-        }
-
-        Task {
-            await viewModel.resetAndFetchApps()
-        }
+        guard repos.contains(where: { $0.sourceURL == repo.sourceURL }) else { return }
+        viewModel.selectRepository(repo.sourceURL == "Default app catalog" ?
+            .flekstore : .custom(url: repo.sourceURL))
     }
 
     private func loadRepos() async -> AppRepository? {
@@ -264,6 +263,7 @@ fileprivate struct CategoryButton: View {
                 )
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

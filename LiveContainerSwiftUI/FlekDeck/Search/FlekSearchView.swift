@@ -67,6 +67,9 @@ struct FlekSearchView: View {
             debouncedQuery = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             repoSearch.queryChanged(raw)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            repoSearch.setup()
+        }
         .onDisappear { repoSearch.cancelSearch() }
     }
 
@@ -77,13 +80,18 @@ struct FlekSearchView: View {
         } else if results.isEmpty && repoSearch.sections.isEmpty && !repoSearch.isLoading {
             Spacer()
             VStack(spacing: 16) {
-                Image(systemName: FlekSymbol.appGrid)
-                    .font(.system(size: 75, weight: .thin))
+                Image(systemName: repoSearch.hadFailures ? "exclamationmark.triangle" : FlekSymbol.appGrid)
+                    .font(.system(size: 65, weight: .thin))
+                    .accessibilityHidden(true)
                     .foregroundStyle(Color.white.opacity(0.6))
                 Text(repoSearch.hadFailures ? String(localized: "Some sources could not be searched") : "lc.flek.noResults".loc)
                     .font(.system(size: 20))
+                    .multilineTextAlignment(.center)
                     .foregroundStyle(Color.white)
+                if repoSearch.hadFailures { retrySearchButton }
             }
+            .padding(.horizontal, 24)
+            .padding(.bottom, bottomBarHeight)
             Spacer()
         } else {
             ScrollView {
@@ -128,7 +136,14 @@ struct FlekSearchView: View {
                             }
                         }
                     }
-                    if repoSearch.hadFailures { Text("Some sources could not be searched").foregroundStyle(.secondary) }
+                    if repoSearch.hadFailures && !repoSearch.isLoading {
+                        VStack(spacing: 8) {
+                            Text("Some sources could not be searched").foregroundStyle(Color.white.opacity(0.8))
+                            retrySearchButton
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                    }
                     if repoSearch.isLoading {
                         ProgressView().frame(maxWidth: .infinity).padding()
                     }
@@ -142,6 +157,19 @@ struct FlekSearchView: View {
                 .padding(.bottom, bottomBarHeight + 16)
             }
         }
+    }
+
+    private var retrySearchButton: some View {
+        Button {
+            repoSearch.searchNow(query)
+        } label: {
+            Text("lc.flek.retry".loc)
+                .font(.headline)
+                .padding(.horizontal, 20)
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .tint(.white)
     }
 
     @ViewBuilder
@@ -163,6 +191,7 @@ struct FlekSearchView: View {
                 }
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(Color.white.opacity(0.7))
                 if let onOpen {
                     Spacer()
@@ -176,6 +205,7 @@ struct FlekSearchView: View {
                         .foregroundStyle(Color.white.opacity(0.6))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(Text("lc.flek.openRepo".loc) + Text(" ") + Text(verbatim: title))
                 }
             }
             .padding(.leading, 6)
@@ -207,6 +237,7 @@ struct FlekSearchView: View {
                             .font(.system(size: 18))
                             .foregroundStyle(Color.primary.opacity(0.4))
                     }
+                    .frame(minWidth: 44, minHeight: 44)
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("Clear search"))
                 }
@@ -303,9 +334,13 @@ class MultiRepoSearchModel: ObservableObject {
     }
 
     func setup() {
-        let old = repos.map(\.sourceURL)
-        repos = Self.subscriptions()
-        if old != repos.map(\.sourceURL), !requested.isEmpty { searchNow(requested) }
+        func signature(_ entries: [AppRepository]) -> [[String]] {
+            entries.map { [$0.sourceURL, $0.name, $0.iconUrl] }
+        }
+        let old = signature(repos)
+        let live = Self.subscriptions()
+        repos = live
+        if old != signature(live), !requested.isEmpty { searchNow(requested) }
     }
 
     func search(_ query: String) { searchNow(query) }
@@ -384,7 +419,10 @@ class MultiRepoSearchModel: ObservableObject {
         var bySource: [String: RepoSection] = [:]
         func publish() {
             guard token == generation else { return }
-            sections = ([flek].compactMap { $0 } + custom).compactMap { bySource[$0.sourceURL] }
+            let activeURLs = Set(Self.subscriptions().map(\.sourceURL))
+            sections = ([flek].compactMap { $0 } + custom).compactMap {
+                activeURLs.contains($0.sourceURL) ? bySource[$0.sourceURL] : nil
+            }
         }
         if let flek {
             bySource[flek.sourceURL] = RepoSection(id: flek.sourceURL, name: flek.name, iconUrl: flek.iconUrl,

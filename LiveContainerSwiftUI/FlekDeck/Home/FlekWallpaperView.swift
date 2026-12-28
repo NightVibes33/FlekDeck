@@ -124,12 +124,12 @@ enum FlekWallpaperImages {
     }
 
     static func photo(named name: String, maxPixel: CGFloat) -> UIImage? {
-        guard FlekWallpaperStore.isManagedName(name) else { return nil }
+        guard FlekWallpaperStore.isManagedName(name),
+              let url = FlekWallpaperStore.regularPhotoURL(named: name) else { return nil }
         let px = max(1, Int(maxPixel.rounded(.up)))
         let key = "photo:\(name):\(px)" as NSString
         if let image = cache.object(forKey: key) { return image }
-        guard let url = FlekWallpaperStore.regularPhotoURL(named: name),
-              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let result = downsample(source, maxPixel: CGFloat(px)) else { return nil }
         insert(result, key: key)
         return result
@@ -167,6 +167,50 @@ enum FlekWallpaperImages {
     }
 }
 
+private enum FlekBlurImageCache {
+    static let images: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 8
+        return cache
+    }()
+}
+
+/// Budget expensive wallpaper renders serially. A plain detached task per
+/// tile doesn't inherit cancellation, so a rapid scroll can decode every
+/// 20 MB asset simultaneously even after the picker is dismissed. The actor
+/// runs off the UI actor, inherits cancellation and skips queued cancelled work.
+private actor FlekWallpaperRenderer {
+    static let shared = FlekWallpaperRenderer()
+
+    func image(wallpaper: FlekWallpaper, photo: String, maxPixel: CGFloat) -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        return autoreleasepool {
+            FlekWallpaperImages.resolvedImage(wallpaper: wallpaper, photo: photo, maxPixel: maxPixel)
+        }
+    }
+
+    func blurredImage(wallpaper: FlekWallpaper, photo: String, maxPixel: CGFloat,
+                      size: CGSize, radius: CGFloat, displayPixels: CGFloat, key: String) -> UIImage? {
+        guard !Task.isCancelled, displayPixels > 0 else { return nil }
+        // Don't let a previously cached blur outlive a deleted photo while
+        // the background has already fallen back to the bundled wallpaper.
+        let mayUseCache = photo.isEmpty || FlekWallpaperStore.regularPhotoURL(named: photo) != nil
+        if mayUseCache, let cached = FlekBlurImageCache.images.object(forKey: key as NSString) {
+            return cached
+        }
+        let result: UIImage? = autoreleasepool {
+            guard let source = FlekWallpaperImages.resolvedImage(wallpaper: wallpaper, photo: photo,
+                                                               maxPixel: maxPixel,
+                                                               gradientSize: size),
+                  !Task.isCancelled else { return nil }
+            let sourcePixels = max(source.size.width, source.size.height) * source.scale
+            return ciGaussianBlur(source, radius: radius * min(1, sourcePixels / displayPixels))
+        }
+        if mayUseCache, let result { FlekBlurImageCache.images.setObject(result, forKey: key as NSString) }
+        return result
+    }
+}
+
 struct FlekWallpaperSurface: View {
     let wallpaper: FlekWallpaper
     let photo: String
@@ -188,10 +232,10 @@ struct FlekWallpaperSurface: View {
         }
         .task(id: key) {
             let expected = key, selected = wallpaper, name = photo, px = maxPixel
-            guard let image = await Task.detached(priority: .userInitiated, operation: {
-                FlekWallpaperImages.resolvedImage(wallpaper: selected, photo: name, maxPixel: px)
-            }).value, !Task.isCancelled else { return }
-            loaded = (expected, image)
+            let image = await FlekWallpaperRenderer.shared.image(
+                wallpaper: selected, photo: name, maxPixel: px)
+            guard !Task.isCancelled else { return }
+            loaded = image.map { (expected, $0) }
         }
     }
 }
@@ -320,10 +364,7 @@ struct FlekBlurredWallpaperOverlay: View {
 
     @State private var displayed: (key: String, image: UIImage)?
     private static let blurMaxPixel: CGFloat = 720
-    private static let blurCache: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>(); cache.countLimit = 8; return cache
-    }()
-    static func clearBlurCache() { blurCache.removeAllObjects() }
+    static func clearBlurCache() { FlekBlurImageCache.images.removeAllObjects() }
 
     var body: some View {
         GeometryReader { geo in
@@ -347,23 +388,18 @@ struct FlekBlurredWallpaperOverlay: View {
             }
             .task(id: key) {
                 guard width > 0, height > 0 else { return }
-                if let image = Self.blurCache.object(forKey: key as NSString) {
-                    displayed = (key, image)
-                    return
-                }
                 let wallpaper = FlekWallpaper.from(descriptor: wallpaperDescriptor)
                 let photo = wallpaperPhoto, blurRadius = radius
                 let displayPixels = CGFloat(max(width, height)), maxBlurPixel = Self.blurMaxPixel
-                let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                    guard let source = FlekWallpaperImages.resolvedImage(wallpaper: wallpaper, photo: photo,
-                                                                       maxPixel: maxBlurPixel,
-                                                                       gradientSize: size) else { return nil }
-                    let sourcePixels = max(source.size.width, source.size.height) * source.scale
-                    return ciGaussianBlur(source, radius: blurRadius * min(1, sourcePixels / displayPixels))
-                }.value
-                guard !Task.isCancelled, let image = image else { return }
-                Self.blurCache.setObject(image, forKey: key as NSString)
-                displayed = (key, image)
+                let image = await FlekWallpaperRenderer.shared.blurredImage(
+                    wallpaper: wallpaper, photo: photo, maxPixel: maxBlurPixel,
+                    size: size, radius: blurRadius, displayPixels: displayPixels, key: key)
+                guard !Task.isCancelled else { return }
+                if let image = image {
+                    displayed = (key, image)
+                } else {
+                    displayed = nil
+                }
             }
         }
         .ignoresSafeArea()

@@ -303,11 +303,28 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     /// the grid is picked up without re-paginating or reloading anything — and
     /// without the flash a `reloadData` costs.
     func refreshVisibleCells() {
+        // Structural updates remain deferred while the native context menu
+        // owns the cells. Their item data is still refreshed by ID below.
         for cell in collectionView.visibleCells {
             guard let iconCell = cell as? LCSpringboardIconCell,
                   let idx = collectionView.indexPath(for: iconCell)?.item,
                   idx < items.count else { continue }
             iconCell.configure(with: items[idx], darkMode: darkModeIcon)
+        }
+    }
+
+    /// Apply replacement models without changing order or reusing a cell
+    /// under an active context menu. A queued reload must keep the newest
+    /// replacements too or its completion can restore stale models.
+    func replaceItemsKeepingLayout(_ newItems: [FlekHomeItem]) {
+        if isContextMenuActive, pendingReloadItems != nil {
+            pendingReloadItems = newItems
+            return
+        }
+        if items.map(\.id) != newItems.map(\.id) {
+            safeReloadItems(newItems)
+        } else {
+            items = newItems
         }
     }
 
@@ -351,7 +368,6 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     }
 
     /// Reload items, deferring if a context menu is active to avoid cell reuse glitches.
-    /// When a single item is deleted, applies jSpringBoard's shrink-to-zero animation.
     func safeReloadItems(_ newItems: [FlekHomeItem]) {
         if isContextMenuActive {
             pendingReloadItems = newItems
@@ -396,12 +412,16 @@ extension LCSpringboardPageCell: UICollectionViewDataSource {
         }
 
         // Callbacks
-        cell.onTap = { [weak self] in
-            guard let self else { return }
+        // Identity-preserving metadata/model updates do not dequeue cells.
+        // Resolve the current configured tile rather than capturing the old app.
+        cell.onTap = { [weak self, weak cell] in
+            guard let self, let itemID = cell?.configuredItem?.id,
+                  let item = (self.pendingReloadItems ?? self.items).first(where: { $0.id == itemID }) else { return }
             self.delegate?.pageCell(self, didTapItem: item)
         }
-        cell.onDeleteTap = { [weak self] in
-            guard let self else { return }
+        cell.onDeleteTap = { [weak self, weak cell] in
+            guard let self, let itemID = cell?.configuredItem?.id,
+                  let item = (self.pendingReloadItems ?? self.items).first(where: { $0.id == itemID }) else { return }
             self.delegate?.pageCell(self, didTapDeleteFor: item)
         }
 
@@ -445,7 +465,7 @@ extension LCSpringboardPageCell: UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard !isEditing else { return nil }
+        guard !isEditing, items.indices.contains(indexPath.item) else { return nil }
         let item = items[indexPath.item]
         guard !item.isPlaceholder else { return nil }
         guard let menu = delegate?.pageCell(self, contextMenuFor: item) else { return nil }
@@ -453,9 +473,11 @@ extension LCSpringboardPageCell: UICollectionViewDelegate {
         // Store references so the menu and badge can be updated while visible.
         Self.activeContextMenuPageCell = self
         Self.activeContextMenuIndexPath = indexPath
+        let itemID = item.id
         Self.activeContextMenuRefresh = { [weak self] in
-            guard let self else { return nil }
-            return self.delegate?.pageCell(self, contextMenuFor: item)
+            guard let self,
+                  let latest = (self.pendingReloadItems ?? self.items).first(where: { $0.id == itemID }) else { return nil }
+            return self.delegate?.pageCell(self, contextMenuFor: latest)
         }
 
         return UIContextMenuConfiguration(identifier: indexPath as NSCopying, previewProvider: nil) { _ in

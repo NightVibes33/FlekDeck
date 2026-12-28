@@ -127,28 +127,48 @@ struct FlekSourcesPopup: View {
                         .font(.system(size: 24))
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, .red)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Remove \(repo.name)"))
             }
+
+            if editing {
+                sourceRowContent(repo, isDefault: isDefault)
+                    .accessibilityElement(children: .combine)
+            } else {
+                Button {
+                    select(repo)
+                    dismiss()
+                } label: {
+                    sourceRowContent(repo, isDefault: isDefault)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color(.separator), lineWidth: 1))
+    }
+
+    private func sourceRowContent(_ repo: AppRepository, isDefault: Bool) -> some View {
+        HStack(spacing: 8) {
             FlekRemoteIcon(url: repo.iconUrl, size: 44, corner: 10)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(repo.name).font(.system(size: 18, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
                 Text(isDefault ? "lc.flek.defaultSource".loc : repo.sourceURL)
                     .font(.system(size: 14)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
-            Image(systemName: "chevron.right").font(.system(size: 16, weight: .medium)).foregroundStyle(Color(.tertiaryLabel))
+            Image(systemName: "chevron.right")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color(.tertiaryLabel))
+                .accessibilityHidden(true)
         }
-        .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color(.separator), lineWidth: 1))
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if editing { return }
-            select(repo)
-            dismiss()
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Logic

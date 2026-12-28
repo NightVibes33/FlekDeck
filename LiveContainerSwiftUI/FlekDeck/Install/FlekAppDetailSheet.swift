@@ -109,13 +109,16 @@ final class FlekAppDetailModel: ObservableObject {
         let request = UUID()
         aspectRequestID = request
         galleryAspect = nil
-        guard let first = photos.first, let url = URL(string: first) else {
+        guard let first = photos.first, let url = URL(string: first),
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              url.host != nil else {
             galleryAspect = Self.fallbackAspect
             return
         }
         let size = await Self.imageSize(url: url)
         guard !Task.isCancelled, request == aspectRequestID else { return }
-        if let size, size.width > 0, size.height > 0 {
+        if let size, size.width > 0, size.height > 0,
+           (size.width / size.height).isFinite {
             galleryAspect = size.width / size.height
         } else {
             galleryAspect = Self.fallbackAspect
@@ -150,10 +153,12 @@ struct FlekAppDetailSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sizeCategory) private var sizeCategory
     @State private var galleryRevision = 0
+    @State private var detailRevision = 0
 
     private struct DetailKey: Equatable {
         let app: FSAppModel
         let isFlekstore: Bool
+        let revision: Int
     }
 
     private struct GalleryKey: Equatable {
@@ -280,7 +285,7 @@ struct FlekAppDetailSheet: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .task(id: DetailKey(app: app, isFlekstore: isFlekstore)) {
+        .task(id: DetailKey(app: app, isFlekstore: isFlekstore, revision: detailRevision)) {
             if !didSeedOverrides {
                 didSeedOverrides = true
                 overrides.displayName = app.app_name
@@ -289,7 +294,13 @@ struct FlekAppDetailSheet: View {
                 await model.useListingDescription(app.app_short_description)
                 return
             }
-            await model.load(appID: app.app_id)
+            if detailRevision == 0 {
+                await model.load(appID: app.app_id)
+            } else {
+                await model.retry(appID: app.app_id)
+                guard !Task.isCancelled else { return }
+                galleryRevision &+= 1
+            }
         }
         .task(id: GalleryKey(photos: photos, revision: galleryRevision)) {
             await model.loadGalleryAspect(photos: photos)
@@ -298,13 +309,12 @@ struct FlekAppDetailSheet: View {
             FlekScreenshotViewer(photos: target.photos, index: $viewerIndex,
                                  aspect: model.galleryAspect ?? FlekAppDetailModel.fallbackAspect)
                 .screenshotZoomTransition(id: zoomSourceID, in: screenshotZoom)
-                .onAppear {
-                    // Long enough for the zoom to finish, which is the only
-                    // window the pager's settling write can land in. Nobody
-                    // pages a screenshot while it is still growing.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        zoomSourceFollowsPager = true
-                    }
+                .task {
+                    // Long enough for the zoom to finish. Unlike a dispatch
+                    // timer, this is canceled if the viewer closes or is replaced.
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !Task.isCancelled else { return }
+                    zoomSourceFollowsPager = true
                 }
                 .onDisappear { zoomSourceFollowsPager = false }
         }
@@ -574,23 +584,23 @@ struct FlekAppDetailSheet: View {
     // MARK: Stats
 
     private struct Stat: Identifiable {
-        let id = UUID()
+        let id: String
         let value: String
         let label: String
     }
 
     private var stats: [Stat] {
         var out: [Stat] = [
-            Stat(value: detail?.version ?? app.app_version, label: "lc.flek.detail.version".loc)
+            Stat(id: "version", value: detail?.version ?? app.app_version, label: "lc.flek.detail.version".loc)
         ]
         if let size = detail?.formattedSize ?? app.formattedSize {
-            out.append(Stat(value: size, label: "lc.flek.detail.size".loc))
+            out.append(Stat(id: "size", value: size, label: "lc.flek.detail.size".loc))
         }
         if let date = detail?.formattedDate ?? app.formattedDate {
-            out.append(Stat(value: date, label: "lc.flek.detail.updated".loc))
+            out.append(Stat(id: "updated", value: date, label: "lc.flek.detail.updated".loc))
         }
         if let downloads = detail?.formattedDownloads ?? app.formattedDownloads {
-            out.append(Stat(value: downloads, label: "lc.flek.detail.downloads".loc))
+            out.append(Stat(id: "downloads", value: downloads, label: "lc.flek.detail.downloads".loc))
         }
         return out
     }
@@ -630,7 +640,7 @@ struct FlekAppDetailSheet: View {
     private func galleryHeight(aspect: CGFloat, containerWidth: CGFloat) -> CGFloat {
         // Leave a sliver of the next shot visible, so the row reads as scrollable.
         let maxItemWidth = max(containerWidth - Self.hPadding * 2 - 28, 120)
-        return min(Self.maxScreenshotHeight, maxItemWidth / max(aspect, 0.05))
+        return max(44, min(Self.maxScreenshotHeight, maxItemWidth / max(aspect, 0.05)))
     }
 
     @ViewBuilder
@@ -638,6 +648,7 @@ struct FlekAppDetailSheet: View {
         if !photos.isEmpty {
             if let aspect = model.galleryAspect {
                 let height = galleryHeight(aspect: aspect, containerWidth: containerWidth)
+                let maximumWidth = max(containerWidth - Self.hPadding * 2 - 28, 120)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Self.gallerySpacing) {
                         ForEach(Array(photos.enumerated()), id: \.offset) { position, photo in
@@ -648,7 +659,8 @@ struct FlekAppDetailSheet: View {
                                 viewer = ViewerTarget(photos: photos, index: position)
                             } label: {
                                 FlekScreenshotThumb(photo: photo,
-                                                    slotWidth: height * aspect,
+                                                    slotWidth: min(height * aspect, maximumWidth),
+                                                    maximumWidth: maximumWidth,
                                                     height: height)
                                     .id(photo)
                             }
@@ -767,10 +779,7 @@ struct FlekAppDetailSheet: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button {
-                Task {
-                    await model.retry(appID: app.app_id)
-                    galleryRevision &+= 1
-                }
+                detailRevision &+= 1
             } label: {
                 Text("lc.flek.retry".loc)
                     .font(.system(size: 15, weight: .semibold))
@@ -798,6 +807,7 @@ private struct FlekScreenshotThumb: View {
     /// What the skeleton holds: the row's aspect, since this shot's own isn't
     /// known until it decodes.
     let slotWidth: CGFloat
+    let maximumWidth: CGFloat
     let height: CGFloat
 
     /// Deliberately not gated on Reduce Motion: a cross-dissolve is what that
@@ -805,48 +815,68 @@ private struct FlekScreenshotThumb: View {
     private static let fadeDuration: TimeInterval = 0.28
 
     @State private var loaded = false
+    @State private var loadedAspect: CGFloat?
     @State private var failed = false
+
+    private var renderedWidth: CGFloat {
+        max(44, min(loadedAspect.map { height * $0 } ?? slotWidth, maximumWidth))
+    }
 
     var body: some View {
         ZStack {
-            // A shot that never arrives keeps its block but stops breathing —
-            // a pulse outlasting the request would read as still loading.
             FlekImagePlaceholder(cornerRadius: 14, pulses: !failed)
-                // Collapses as the image takes over, so a shot narrower than
-                // the row's slot isn't left padded out to it afterwards.
-                .frame(width: loaded ? 0 : slotWidth, height: height)
                 .opacity(loaded ? 0 : 1)
 
             KFImage(URL(string: photo))
-                // Kingfisher's own placeholder is left clear — the block above
-                // is the one on show. It still stands in the slot, at the full
-                // size: `scaledToFit` below reads its ratio off whatever is in
-                // here while the shot is loading, and a placeholder with no
-                // height of its own gives it a wild one, which blows the item
-                // up to thousands of points wide and pushes the rest of the row
-                // off the screen.
-                .placeholder { Color.clear.frame(width: slotWidth, height: height) }
+                // Keep a fixed, bounded slot as Kingfisher resolves the image.
+                .placeholder { Color.clear }
                 // Never written to disk. Screenshots are far larger than icons
                 // and Kingfisher's disk cache has no size limit, so browsing app
                 // pages would grow it without bound for images that are only
                 // worth keeping while the page is open.
                 .cacheMemoryOnly()
                 .cancelOnDisappear(true)
-                .onSuccess { _ in reveal() }
+                .onSuccess { value in
+                    let size = value.image.size
+                    reveal(size: size)
+                }
                 // Scrolling a shot off the row cancels its request; that isn't a
                 // failure, and it will start again when it comes back.
-                .onFailure { error in failed = !error.isTaskCancelled }
+                .onFailure { error in
+                    guard !loaded, !error.isTaskCancelled else { return }
+                    failed = true
+                }
                 .resizable()
                 .scaledToFit()
-                .frame(height: height)
+                .frame(width: renderedWidth, height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .opacity(loaded ? 1 : 0)
+
+            if failed && !loaded {
+                VStack(spacing: 6) {
+                    Image(systemName: "photo")
+                        .font(.title3)
+                    Text("Screenshot unavailable")
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                    Text("lc.flek.retry".loc)
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(8)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true) // parent button supplies its label
+            }
         }
+        .frame(width: renderedWidth, height: height)
     }
 
-    private func reveal() {
+    private func reveal(size: CGSize) {
         guard !loaded else { return }
         failed = false
+        if size.width > 0, size.height > 0 {
+            let ratio = size.width / size.height
+            if ratio.isFinite { loadedAspect = ratio }
+        }
         withAnimation(.easeOut(duration: Self.fadeDuration)) { loaded = true }
     }
 }

@@ -10,6 +10,8 @@ import SwiftUI
 
 struct FlekAppCard<Icon: View>: View {
     let title: String
+    /// Optional icon-derived card tint, resolved once by the owning Home layout.
+    var iconTint: Color? = nil
     /// Shows the blue "new / not yet launched" dot before the title.
     var isNew: Bool = false
     /// Shows the single-mode (non-multitask) launch badge on the icon.
@@ -25,8 +27,6 @@ struct FlekAppCard<Icon: View>: View {
     var onDelete: (() -> Void)? = nil
     @ViewBuilder var icon: () -> Icon
 
-    /// Stable phase so neighboring cards do not wobble in lockstep.
-    @State private var phaseOffset = Double.random(in: 0..<(2 * .pi))
     @AppStorage(FlekDeckKeys.cardStyleGlass, store: LCUtils.appGroupUserDefault) private var cardStyleGlass: Bool = true
     @AppStorage(FlekDeckKeys.showAppCardBackgrounds, store: LCUtils.appGroupUserDefault) private var showCardBackgrounds = true
     @Environment(\.colorScheme) private var colorScheme
@@ -41,10 +41,10 @@ struct FlekAppCard<Icon: View>: View {
     }
 
     var body: some View {
-        let moves = isEditing && !reduceMotion
-        return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !moves)) { frame in
-            let cycle = frame.date.timeIntervalSinceReferenceDate * (2 * Double.pi / 0.2)
-            tile(wiggleAngle: moves ? 0.75 * sin(cycle + phaseOffset) : 0)
+        if isEditing && !reduceMotion {
+            FlekCardWiggle { angle in tile(wiggleAngle: angle) }
+        } else {
+            tile(wiggleAngle: 0)
         }
     }
 
@@ -87,22 +87,24 @@ struct FlekAppCard<Icon: View>: View {
         .rotationEffect(.degrees(isGlassMode ? wiggleAngle : 0))
         .modifier(FlekCardBackgroundVisibility(
             visible: showCardBackgrounds,
-            cornerRadius: FlekTheme.cardCorner * min(1, scale)))
+            cornerRadius: FlekTheme.cardCorner * min(1, scale),
+            iconTint: iconTint))
         .contentShape(Rectangle())
         .overlay(alignment: .topLeading) {
-            if isEditing && editBadge != .none {
-                Button {
-                    onDelete?()
-                } label: {
+            if isEditing && editBadge != .none, let onDelete {
+                Button(action: onDelete) {
                     Image(systemName: "minus")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(colorScheme == .dark ? .white : .black)
                         .frame(width: 24, height: 24)
                         .background(Circle().fill(colorScheme == .dark ? Color(white: 0.25) : Color(white: 0.85)))
                         .overlay(Circle().strokeBorder((colorScheme == .dark ? Color.white : Color.black).opacity(0.15), lineWidth: 0.5))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .offset(x: -6, y: -6)
+                .accessibilityLabel(Text(verbatim: NSLocalizedString("Remove", comment: "Home edit action") + ": " + title))
+                .offset(x: -10, y: -10)
                 .transition(.scale.combined(with: .opacity))
             }
         }
@@ -113,15 +115,45 @@ struct FlekAppCard<Icon: View>: View {
 }
 
 
+/// Keep the edit animation isolated to its state change. SwiftUI interpolates
+/// the two rotation angles without rerunning the entire icon/card builder 30
+/// times per second. Removing the branch on Reduce Motion stops the old repeat.
+private struct FlekCardWiggle<Content: View>: View {
+    @State private var active = false
+    @State private var delay = Double.random(in: 0...0.24)
+    @ViewBuilder let content: (Double) -> Content
+
+    var body: some View {
+        content(active ? 0.75 : -0.75)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.1).repeatForever(autoreverses: true).delay(delay)) {
+                    active = true
+                }
+            }
+            .onDisappear {
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { active = false }
+            }
+    }
+}
+
 /// Preserves the full-size tap target and edit badge when card glass is hidden.
 private struct FlekCardBackgroundVisibility: ViewModifier {
     let visible: Bool
     let cornerRadius: CGFloat
+    let iconTint: Color?
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if visible {
-            content.flekGlassCard(cornerRadius: cornerRadius)
+            content
+                .background {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill((iconTint ?? .clear).opacity(0.20))
+                        .allowsHitTesting(false)
+                }
+                .flekGlassCard(cornerRadius: cornerRadius)
         } else {
             content
         }
