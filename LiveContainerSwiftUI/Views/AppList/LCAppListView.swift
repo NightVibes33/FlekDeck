@@ -669,19 +669,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
-        .onDrop(of: [.url], isTargeted: nil) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, error in
-                guard let url else { return }
-                Task {
-                    guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
-                        return
-                    }
-                    await openWebView(urlString: urlToOpen)
-                }
-            }
-            return true
-        }
+        .onDrop(
+            of: [.url],
+            isTargeted: nil,
+            perform: handleDroppedURLProviders
+        )
         .onReceive(
             NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification),
             perform: handleInstallAppNotification
@@ -740,6 +732,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         try await installIpaFile(fileURL, item: item)
+    }
+
+    private func handleDroppedURLProviders(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first else { return false }
+
+        _ = provider.loadObject(ofClass: URL.self) { [self] url, _ in
+            guard let url else { return }
+
+            Task { [self] in
+                guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString),
+                      !urlToOpen.isEmpty else {
+                    return
+                }
+
+                await openWebView(urlString: urlToOpen)
+            }
+        }
+
+        return true
     }
 
     private func handleInstallAppNotification(_ notification: Notification) {
