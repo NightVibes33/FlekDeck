@@ -661,7 +661,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             LCHelpView(isPresent: $helpPresent)
         }
         .sheet(isPresented: $customSortViewPresent) {
-            FlekHomeSortView()
+            customSortSheet
         }
         .onAppear(perform: handleInitialAppearance)
         .onChange(of: sharedModel.deepLink) { link in
@@ -688,6 +688,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             hasNavigationTarget: navigationTarget != nil,
             hasGameWarningTarget: gameWarningTarget != nil
         ))
+    }
+
+    private var customSortSheet: some View {
+        FlekHomeSortView()
     }
 
     private func configureInstallQueue() {
