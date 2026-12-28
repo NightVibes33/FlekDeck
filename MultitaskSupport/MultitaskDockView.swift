@@ -759,6 +759,23 @@ class AppInfoProvider {
         return nil
     }
 
+    /// Returns the host window used by the Objective-C guest-launch bridge.
+    /// Kept on the target's primary manager file so the selector is present in
+    /// LiveContainer's generated Objective-C compatibility header.
+    @objc(prepareHostWindowForGuestLaunch)
+    public func prepareHostWindowForGuestLaunch() -> UIWindow? {
+        dispatchPrecondition(condition: .onQueue(.main))
+
+        guard let window = keyWindow,
+              window.rootViewController != nil,
+              window.windowScene != nil else {
+            return nil
+        }
+
+        windowHostingView.frame = window.bounds
+        return window
+    }
+
     /// Ranks scenes so the foreground-active one wins over restored/background
     /// scenes left over from a previous launch (lower is preferred).
     private static func sceneActivationRank(_ scene: UIWindowScene) -> Int {
