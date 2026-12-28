@@ -7,6 +7,7 @@ on:
       - main
       - experiment/multitask-control-jit-diagnosis
       - experiment/parallel-guest-layout-safearea
+      - temp/clean-shell-updates
     paths:
       - '.github/trigger-unsigned-ipa'
 
