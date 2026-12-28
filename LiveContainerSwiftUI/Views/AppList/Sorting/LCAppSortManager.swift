@@ -56,6 +56,56 @@ enum AppSortType: String, CaseIterable {
     }
 }
 
+/// Home's six sort choices. Selecting an automatic order never mutates the
+/// persisted drag layout; only an actual drag or the custom editor switches to
+/// custom ordering.
+struct FlekHomeSortView: View {
+    @EnvironmentObject private var sortManager: LCAppSortManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var showCustomEditor = false
+
+    var body: some View {
+        NavigationView {
+            List {
+                ForEach(AppSortType.allCases, id: \.rawValue) { sortType in
+                    Button {
+                        sortManager.appSortType = sortType
+                        if sortType == .custom {
+                            showCustomEditor = true
+                        } else {
+                            dismiss()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: sortType.systemImage)
+                                .frame(width: 24)
+                                .foregroundStyle(.secondary)
+                            Text(sortType.displayName)
+                            Spacer()
+                            if sortManager.appSortType == sortType {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(sortManager.appSortType == sortType ? .isSelected : [])
+                }
+            }
+            .navigationTitle("lc.appList.sort.title".loc)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("lc.common.done".loc) { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showCustomEditor) {
+                LCCustomSortView()
+            }
+        }
+    }
+}
+
 /// Manages the state and logic for sorting the list of applications.
 class LCAppSortManager: ObservableObject {
     
@@ -120,11 +170,29 @@ class LCAppSortManager: ObservableObject {
     // MARK: - Internal Logic
     
     func getUniqueIdentifier(for app: LCAppModel) -> String? {
-        guard let bundleId = app.appInfo.bundleIdentifier(),
-              let relativePath = app.appInfo.relativeBundlePath else {
-            return nil
+        let bundleId = app.appInfo.bundleIdentifier() ?? ""
+        let path = app.appInfo.relativeBundlePath
+            ?? app.appInfo.bundlePath()
+            ?? ""
+        guard !bundleId.isEmpty || !path.isEmpty else { return nil }
+        return "\(bundleId):\(path)"
+    }
+
+    private func stableSortKey(for app: LCAppModel) -> String {
+        [
+            getUniqueIdentifier(for: app) ?? "",
+            app.appInfo.displayName(),
+            app.appInfo.version() ?? ""
+        ].joined(separator: "\u{1f}")
+    }
+
+    private func namePrecedes(_ lhs: LCAppModel, _ rhs: LCAppModel) -> Bool {
+        let comparison = lhs.appInfo.displayName()
+            .localizedCaseInsensitiveCompare(rhs.appInfo.displayName())
+        if comparison != .orderedSame {
+            return comparison == .orderedAscending
         }
-        return "\(bundleId):\(relativePath)"
+        return stableSortKey(for: lhs) < stableSortKey(for: rhs)
     }
     
     func matches(uniqueId: String, app: LCAppModel) -> Bool {
@@ -139,22 +207,29 @@ class LCAppSortManager: ObservableObject {
         case .defaultOrder:
             return appList
         case .alphabetical:
-            return appList.sorted { $0.appInfo.displayName() < $1.appInfo.displayName() }
+            return appList.sorted { namePrecedes($0, $1) }
             
         case .reverseAlphabetical:
-            return appList.sorted { $0.appInfo.displayName() > $1.appInfo.displayName() }
+            return appList.sorted {
+                if namePrecedes($0, $1) { return false }
+                if namePrecedes($1, $0) { return true }
+                return false
+            }
             
         case .lastLaunched:
             let appsWithLaunchDate = appList.compactMap { app -> (LCAppModel, Date)? in
                 guard let launchDate = app.appInfo.lastLaunched else { return nil }
                 return (app, launchDate)
             }
-            .sorted { $0.1 > $1.1 } // Sort by date, newest first
+            .sorted {
+                if $0.1 != $1.1 { return $0.1 > $1.1 }
+                return stableSortKey(for: $0.0) < stableSortKey(for: $1.0)
+            } // Sort by date, newest first
             .map { $0.0 } // Extract just the app models
 
-            let appsWithoutLaunchDate = appList.filter { app in
-                return app.appInfo.lastLaunched == nil
-            }
+            let appsWithoutLaunchDate = appList
+                .filter { $0.appInfo.lastLaunched == nil }
+                .sorted { namePrecedes($0, $1) }
             
             return appsWithLaunchDate + appsWithoutLaunchDate
             
@@ -163,12 +238,15 @@ class LCAppSortManager: ObservableObject {
                 guard let installationDate = app.appInfo.installationDate else { return nil }
                 return (app, installationDate)
             }
-            .sorted { $0.1 < $1.1 } // Sort by date, oldest first (newest last)
+            .sorted {
+                if $0.1 != $1.1 { return $0.1 < $1.1 }
+                return stableSortKey(for: $0.0) < stableSortKey(for: $1.0)
+            } // Sort by date, oldest first (newest last)
             .map { $0.0 } // Extract just the app models
 
-            let appsWithoutInstallationDate = appList.filter { app in
-                return app.appInfo.installationDate == nil
-            }
+            let appsWithoutInstallationDate = appList
+                .filter { $0.appInfo.installationDate == nil }
+                .sorted { namePrecedes($0, $1) }
             
             return appsWithoutInstallationDate + appsWithinstallationDate
         case .custom:
@@ -178,7 +256,7 @@ class LCAppSortManager: ObservableObject {
     
     private func sortByCustomOrder(_ appList: [LCAppModel], customSortOrder: [String]) -> [LCAppModel] {
         if customSortOrder.isEmpty {
-            return appList.sorted { $0.appInfo.displayName() < $1.appInfo.displayName() }
+            return appList.sorted { namePrecedes($0, $1) }
         }
         
         var sortedApps: [LCAppModel] = []
@@ -190,7 +268,7 @@ class LCAppSortManager: ObservableObject {
             }
         }
         
-        remainingApps.sort { $0.appInfo.displayName() < $1.appInfo.displayName() }
+        remainingApps.sort { namePrecedes($0, $1) }
         sortedApps.append(contentsOf: remainingApps)
         
         return sortedApps

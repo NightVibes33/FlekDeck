@@ -1,2 +1,2 @@
-trigger: clean-shell-jit-tiktok-verify-20261227
-reason: rerun IPA after URLComponents verification fix; continue clean-shell handoff audit
+trigger: clean-shell-completion-20261228
+reason: build integrated clean-shell Home, catalog, settings, storage, accessibility, and identity fixes

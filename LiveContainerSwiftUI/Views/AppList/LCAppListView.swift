@@ -97,6 +97,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     @State private var customSortViewPresent = false
 
+    /// Changes in progress, order or identity must rebuild the Home cards even
+    /// when the number of apps stays the same.
+    private var homeContentSignature: String {
+        let appPart = sortedApps.map {
+            "\(sharedAppSortManager.getUniqueIdentifier(for: $0) ?? $0.appInfo.displayName())|\($0.appInfo.displayName())"
+        }.joined(separator: ";")
+        let queuePart = installQueue.items.map {
+            "\($0.id.uuidString)|\(String(describing: $0.phase))|\($0.downloadProgress)|\($0.installProgress)"
+        }.joined(separator: ";")
+        return "\(appPart)#\(queuePart)"
+    }
+
     // FlekDeck springboard state
     @State private var isEditing = false
     @State private var showSettingsCover = false
@@ -181,6 +193,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 .installerBarShadow()
                         }
                         Button {
+                            customSortViewPresent = true
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: FlekTheme.bottomBarGlyphSize, weight: .regular))
+                                .foregroundStyle(Color.primary.opacity(0.6))
+                                .frame(width: FlekTheme.bottomBarControlSize, height: FlekTheme.bottomBarControlSize)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(in: .circle)
+                        .installerBarShadow()
+                        .accessibilityLabel(Text("lc.appList.sort.title".loc))
+
+                        Button {
                             showSearch = true
                         } label: {
                             Image(systemName: "magnifyingglass")
@@ -203,6 +228,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         .transition(.scale(scale: 0.6, anchor: .trailing).combined(with: .opacity))
                         .installerBarShadow()
                 }
+                FlekGlassCircleButton(systemImage: "arrow.up.arrow.down") {
+                    customSortViewPresent = true
+                }
+                .accessibilityLabel(Text("lc.appList.sort.title".loc))
+                .installerBarShadow()
                 FlekGlassCircleButton(systemImage: "magnifyingglass") {
                     showSearch = true
                 }
@@ -383,6 +413,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .onChange(of: sharedAppSortManager.sortedApps.count) { _ in
             rebuildOrderedHomeItems()
         }
+        .onReceive(sharedAppSortManager.$sortedApps) { _ in
+            rebuildOrderedHomeItems()
+        }
+        .onReceive(installQueue.objectWillChange) { _ in
+            rebuildOrderedHomeItems()
+        }
+        .onChange(of: homeContentSignature) { _ in
+            rebuildOrderedHomeItems()
+        }
         .onChange(of: installQueue.items.count) { _ in
             rebuildOrderedHomeItems()
         }
@@ -469,10 +508,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // saying yes here also gives up sharing it, and that is worth saying
         // before the deletion rather than after.
         .alert("Delete Shared App?", isPresented: $homeSharedUninstallAlert.show) {
-            Button("Continue", role: .destructive) { homeSharedUninstallAlert.close(result: true) }
+            Button("lc.common.continue".loc, role: .destructive) { homeSharedUninstallAlert.close(result: true) }
             Button("lc.common.cancel".loc, role: .cancel) { homeSharedUninstallAlert.close(result: false) }
         } message: {
-            Text("This app is shared with other FlekDeck instances. To delete it, it will first be converted to a private app, making it unavailable in all other instances.")
+            Text("lc.appList.sharedDeleteWarning".loc)
         }
         .alert("lc.appBanner.deleteDataTitle".loc, isPresented: $homeUninstallFolderAlert.show) {
             Button(role: .destructive) { homeUninstallFolderAlert.close(result: true) } label: {
@@ -660,7 +699,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             LCHelpView(isPresent: $helpPresent)
         }
         .sheet(isPresented: $customSortViewPresent) {
-            LCCustomSortView()
+            FlekHomeSortView()
         }
         .onAppear() {
             if !isViewAppeared {
@@ -715,7 +754,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let label = HStack(spacing: 6) {
             Image(systemName: "checkmark")
                 .font(.system(size: 14, weight: .semibold))
-            Text("Done")
+            Text("lc.common.done".loc)
                 .font(.system(size: 16, weight: .medium))
         }
         .foregroundStyle(Color.primary.opacity(0.75))
@@ -750,7 +789,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     onDelete: { item in
                         if case .installed(let app) = item { Task { await requestUninstall(app) } }
                     },
-                    onDropCompleted: { persistHomeOrder() },
+                    onDropCompleted: { persistHomeOrder(makeCustom: true) },
                     onCancelInstall: { installQueue.cancel($0) },
                     showsSingleBadge: { _ = launchModeVersion; return FlekLaunchModeStore.shared.showsSingleBadge(for: $0) },
                     contextMenu: { item in homeContextMenu(for: item) }
@@ -1007,7 +1046,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     /// Called when the UIKit springboard finishes a drag-and-drop reorder.
     func handleHomeReorder() {
-        persistHomeOrder()
+        persistHomeOrder(makeCustom: true)
         // If an install finished while the icon was being dragged, the
         // reorder pushes stale items (still containing .installing) back to
         // SwiftUI, overwriting the correct pending update. Detect and rebuild.
@@ -1019,7 +1058,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     /// Persists the current home screen order after a drag-and-drop reorder.
     /// Placeholders are saved as `"__empty__"` markers to preserve grid positions.
-    func persistHomeOrder() {
+    func persistHomeOrder(makeCustom: Bool = false) {
         let ids = orderedHomeItems.compactMap { item -> String? in
             // Mark the installing card's slot distinctly so the new app
             // takes the exact same position once install finishes,
@@ -1034,10 +1073,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             guard case .installed(let app) = item else { return nil }
             return sharedAppSortManager.getUniqueIdentifier(for: app)
         }
-        if sharedAppSortManager.appSortType != .custom {
-            sharedAppSortManager.appSortType = .custom
+        if makeCustom {
+            if sharedAppSortManager.appSortType != .custom {
+                sharedAppSortManager.appSortType = .custom
+            }
+            sharedAppSortManager.customSortOrder = appIds
         }
-        sharedAppSortManager.customSortOrder = appIds
     }
 
     /// How many icons fit on a springboard page, worked back from the screen —
@@ -1579,7 +1620,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     func homeSaveIcon(_ app: LCAppModel) async {
         guard let style = await promptForGeneratedIconStyle() else { return }
-        guard let img = app.appInfo.generateLiveContainerWrappedIcon(with: style) else { return }
+        guard let img = app.appInfo.generateLiveContainerWrappedIcon(with: style) else {
+            errorInfo = "lc.home.iconExportFailed".loc
+            errorShow = true
+            return
+        }
         homeSaveIconFile = ImageDocument(uiImage: img)
         homeSaveIconExporterShow = true
     }
@@ -1587,8 +1632,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     func homeCreateAppClip(_ app: LCAppModel) async {
         guard let style = await promptForGeneratedIconStyle() else { return }
         do {
+            guard let configuration = app.appInfo.generateWebClipConfig(
+                withContainerId: app.uiSelectedContainer?.folderName,
+                iconStyle: style
+            ) else {
+                errorInfo = "lc.home.appClipExportFailed".loc
+                errorShow = true
+                return
+            }
             let data = try PropertyListSerialization.data(
-                fromPropertyList: app.appInfo.generateWebClipConfig(withContainerId: app.uiSelectedContainer?.folderName, iconStyle: style)!,
+                fromPropertyList: configuration,
                 format: .xml, options: 0)
             installMdm(data: data)
         } catch {

@@ -84,7 +84,7 @@ struct FlekSearchView: View {
                     .font(.system(size: 65, weight: .thin))
                     .accessibilityHidden(true)
                     .foregroundStyle(Color.white.opacity(0.6))
-                Text(repoSearch.hadFailures ? String(localized: "Some sources could not be searched") : "lc.flek.noResults".loc)
+                Text(repoSearch.hadFailures ? "Some sources could not be searched".loc : "lc.flek.noResults".loc)
                     .font(.system(size: 20))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Color.white)
@@ -138,7 +138,7 @@ struct FlekSearchView: View {
                     }
                     if repoSearch.hadFailures && !repoSearch.isLoading {
                         VStack(spacing: 8) {
-                            Text("Some sources could not be searched").foregroundStyle(Color.white.opacity(0.8))
+                            Text("lc.search.sourcesFailed".loc).foregroundStyle(Color.white.opacity(0.8))
                             retrySearchButton
                         }
                         .frame(maxWidth: .infinity)
@@ -239,7 +239,7 @@ struct FlekSearchView: View {
                     }
                     .frame(minWidth: 44, minHeight: 44)
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Clear search"))
+                    .accessibilityLabel(Text("Clear search".loc))
                 }
             }
             .padding(.horizontal, 14)
@@ -258,7 +258,7 @@ struct FlekSearchView: View {
                     .searchCircleBackground()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("Close search"))
+            .accessibilityLabel(Text("Close search".loc))
             .shadow(color: .black.opacity(0.25), radius: 20, x: 0, y: 4)  // single shadow, on the button
         }
     }
@@ -377,7 +377,7 @@ class MultiRepoSearchModel: ObservableObject {
     private static var prefetched: [String: Date] = [:]
     static func prefetchAllRepos() async {
         let live = Self.subscriptions().filter { $0.sourceURL != "Default app catalog" }
-        let urls = live.map(\.sourceURL).filter { url in
+        let urls = live.map(\.stableID).filter { url in
             prefetched[url].map { Date().timeIntervalSince($0) >= 300 } ?? true
         }
         await forEachCatalog(urls) { url, result in
@@ -419,18 +419,18 @@ class MultiRepoSearchModel: ObservableObject {
         var bySource: [String: RepoSection] = [:]
         func publish() {
             guard token == generation else { return }
-            let activeURLs = Set(Self.subscriptions().map(\.sourceURL))
+            let activeURLs = Set(Self.subscriptions().map(\.stableID))
             sections = ([flek].compactMap { $0 } + custom).compactMap {
-                activeURLs.contains($0.sourceURL) ? bySource[$0.sourceURL] : nil
+                activeURLs.contains($0.stableID) ? bySource[$0.stableID] : nil
             }
         }
         if let flek {
-            bySource[flek.sourceURL] = RepoSection(id: flek.sourceURL, name: flek.name, iconUrl: flek.iconUrl,
+            bySource[flek.stableID] = RepoSection(id: flek.stableID, name: flek.name, iconUrl: flek.iconUrl,
                                                     isFlekstore: true, apps: [], isLoading: true)
         }
         let inputs = custom.compactMap { repo -> RepoFilterInput? in
-            guard let apps = cache[repo.sourceURL] else { return nil }
-            return RepoFilterInput(id: repo.sourceURL, name: repo.name, iconUrl: repo.iconUrl, apps: apps)
+            guard let apps = cache[repo.stableID] else { return nil }
+            return RepoFilterInput(id: repo.stableID, name: repo.name, iconUrl: repo.iconUrl, apps: apps)
         }
         let cached = await Task.detached(priority: .userInitiated) { Self.filterRepos(inputs, query: query) }.value
         guard token == generation, !Task.isCancelled else { return }
@@ -444,19 +444,19 @@ class MultiRepoSearchModel: ObservableObject {
             await vm.resetAndFetchApps()
             guard token == generation, !Task.isCancelled else { return }
             if vm.errorMessage != nil { hadFailures = true }
-            bySource[flek.sourceURL] = vm.apps.isEmpty ? nil :
-                RepoSection(id: flek.sourceURL, name: flek.name, iconUrl: flek.iconUrl,
+            bySource[flek.stableID] = vm.apps.isEmpty ? nil :
+                RepoSection(id: flek.stableID, name: flek.name, iconUrl: flek.iconUrl,
                             isFlekstore: true, apps: Array(vm.apps.prefix(Self.maxResultsPerRepo)))
             publish()
         }
-        let missing = custom.filter { cache[$0.sourceURL] == nil }
+        let missing = custom.filter { cache[$0.stableID] == nil }
         await Self.forEachCatalog(missing.map(\.sourceURL)) { url, result in
             guard token == self.generation, !Task.isCancelled else { return }
             switch result {
             case .failure: self.hadFailures = true
             case .success(let apps):
-                guard let repo = missing.first(where: { $0.sourceURL == url }) else { return }
-                let input = RepoFilterInput(id: url, name: repo.name, iconUrl: repo.iconUrl, apps: apps)
+                guard let repo = missing.first(where: { $0.stableID == url }) else { return }
+                let input = RepoFilterInput(id: repo.stableID, name: repo.name, iconUrl: repo.iconUrl, apps: apps)
                 let match = await Task.detached { Self.filterRepos([input], query: query).first }.value
                 guard token == self.generation, !Task.isCancelled else { return }
                 bySource[url] = match

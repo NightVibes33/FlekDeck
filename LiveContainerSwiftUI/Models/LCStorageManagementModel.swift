@@ -8,7 +8,7 @@ struct LCAppStorageItem: Identifiable {
     let bundleSize: Int64?
     let containersSize: Int64
 
-    let totalSize: Int64
+    let totalSize: Int64?
 
     let containerDetails: [LCAppStorageContainerItem]
 }
@@ -21,13 +21,13 @@ struct LCAppStorageContainerItem: Identifiable {
 }
 
 struct LCStorageBreakdown {
-    let totalSize: Int64
-    let appBundleSize: Int64
+    let totalSize: Int64?
+    let appBundleSize: Int64?
     let containersSize: Int64
     let temporaryFilesSize: Int64
     let appGroupSize: Int64
     let tweaksSize: Int64
-    let otherSize: Int64
+    let otherSize: Int64?
 
     let appItems: [LCAppStorageItem]
 }
@@ -89,15 +89,17 @@ final class LCStorageManagementModel: ObservableObject {
         let tweakRoots = uniquePaths([LCPath.tweakPath, LCPath.lcGroupTweakPath])
         
         
-        sizesByCategory[.appBundle] = 0
         sizesByCategory[.containers] = 0
         
-        var sideStoreContainerSize: Int64 = 0
+        var measuredAppBundleSize: Int64 = 0
+        var appBundleMeasurementIsComplete = true
         for appItem in appItems {
             if !(appItem.appModel.appInfo is BuiltInSideStoreAppInfo) {
-                sizesByCategory[.appBundle]! += appItem.bundleSize ?? 0
-            } else {
-                sideStoreContainerSize = appItem.containersSize
+                if let bundleSize = appItem.bundleSize {
+                    measuredAppBundleSize += bundleSize
+                } else {
+                    appBundleMeasurementIsComplete = false
+                }
             }
             
             for containerDetail in appItem.containerDetails {
@@ -128,7 +130,7 @@ final class LCStorageManagementModel: ObservableObject {
             }
         }
 
-        let appBundleSize = sizesByCategory[.appBundle] ?? 0
+        let appBundleSize: Int64? = appBundleMeasurementIsComplete ? measuredAppBundleSize : nil
         let containersSize = sizesByCategory[.containers] ?? 0
         let temporaryFilesSize = sizesByCategory[.temporaryFiles] ?? 0
         let appGroupSize = sizesByCategory[.appGroup] ?? 0
@@ -138,12 +140,25 @@ final class LCStorageManagementModel: ObservableObject {
         if let libraryPath = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first {
             librarySize = try await calculateSize(at: libraryPath)
         }
-        // Other is the residual after explicit categories are removed from the known storage roots, plus loose root-level files.
-        let residualOtherSize = knownRootsSize - appBundleSize - containersSize - appGroupSize - tweaksSize
-        let otherSize = residualOtherSize + librarySize
+
+        // The residual cannot be truthful while an explicit category is unknown.
+        let otherSize: Int64?
+        let totalSize: Int64?
+        if let appBundleSize {
+            let residualOtherSize = knownRootsSize - appBundleSize - containersSize - appGroupSize - tweaksSize
+            otherSize = residualOtherSize >= 0 ? residualOtherSize + librarySize : nil
+            if let otherSize {
+                totalSize = appBundleSize + containersSize + temporaryFilesSize + appGroupSize + tweaksSize + otherSize
+            } else {
+                totalSize = nil
+            }
+        } else {
+            otherSize = nil
+            totalSize = nil
+        }
 
         return LCStorageBreakdown(
-            totalSize: appBundleSize + containersSize + temporaryFilesSize + appGroupSize + tweaksSize + otherSize,
+            totalSize: totalSize,
             appBundleSize: appBundleSize,
             containersSize: containersSize,
             temporaryFilesSize: temporaryFilesSize,
@@ -193,11 +208,14 @@ final class LCStorageManagementModel: ObservableObject {
             bundleSize = nil
         }
         
-        let totalSize: Int64
+        let totalSize: Int64?
         if input.appInfo is BuiltInSideStoreAppInfo {
             totalSize = containersSize
+        } else if let bundleSize {
+            totalSize = bundleSize + containersSize
         } else {
-            totalSize = (bundleSize ?? 0) + containersSize
+            // A missing/unresolvable bundle path is unknown, not a measured zero.
+            totalSize = nil
         }
 
         return LCAppStorageItem(
@@ -231,10 +249,19 @@ final class LCStorageManagementModel: ObservableObject {
         }
 
         return appItems.sorted {
-            if $0.totalSize == $1.totalSize {
-                return ($0.appModel.displayName).localizedCaseInsensitiveCompare($1.appModel.displayName) == .orderedAscending
+            switch ($0.totalSize, $1.totalSize) {
+            case let (left?, right?) where left != right:
+                return left > right
+            case (nil, nil):
+                break
+            case (nil, _?):
+                return false
+            case (_?, nil):
+                return true
+            default:
+                break
             }
-            return $0.totalSize > $1.totalSize
+            return ($0.appModel.displayName).localizedCaseInsensitiveCompare($1.appModel.displayName) == .orderedAscending
         }
     }
 

@@ -165,8 +165,9 @@ struct LCAppSettingsView: View {
                                     .foregroundColor(.gray)
                             }
                             .buttonStyle(BorderlessButtonStyle())
+                            .accessibilityLabel(Text("lc.common.remove".loc))
                         } else {
-                            Text("No file selected")
+                            Text("lc.appSettings.noFileSelected".loc)
                                 .foregroundColor(.gray)
                         }
                         Button(action: {
@@ -179,7 +180,7 @@ struct LCAppSettingsView: View {
                                     // Store the Base64-encoded string of the file content
                                     model.jitLaunchScriptJs = data.base64EncodedString()
                                 } catch {
-                                    errorInfo = "Failed to read file: \(error.localizedDescription)"
+                                    errorInfo = "lc.appSettings.scriptReadFailed %@".localizeWithFormat(error.localizedDescription)
                                     errorShow = true
                                 }
                             }
@@ -375,7 +376,7 @@ struct LCAppSettingsView: View {
                         .foregroundStyle(.gray)
                 }
             } header: {
-                Text("lc.common.statistics")
+                Text("lc.common.statistics".loc)
             }
 
         }

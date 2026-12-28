@@ -20,7 +20,7 @@ final class RepoCatalogCache {
     // MARK: - Read
 
     func cachedApps(for url: String) -> [FSAppModel]? {
-        guard let fileURL = cacheFileURL(for: url),
+        guard let fileURL = cacheFileURL(for: AppRepository.sourceKey(url)),
               let data = try? Data(contentsOf: fileURL) else { return nil }
         return try? JSONDecoder().decode([FSAppModel].self, from: data)
     }
@@ -29,7 +29,7 @@ final class RepoCatalogCache {
         var result: [String: [FSAppModel]] = [:]
         for repo in repos {
             if let apps = cachedApps(for: repo.sourceURL) {
-                result[repo.sourceURL] = apps
+                result[repo.stableID] = apps
             }
         }
         return result
@@ -38,7 +38,7 @@ final class RepoCatalogCache {
     // MARK: - Write
 
     func store(apps: [FSAppModel], for url: String) {
-        guard let fileURL = cacheFileURL(for: url),
+        guard let fileURL = cacheFileURL(for: AppRepository.sourceKey(url)),
               let data = try? JSONEncoder().encode(apps) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -84,21 +84,22 @@ actor FlekCatalogMetadata {
     }
 
     func custom(_ source: String) async throws -> [FSAppModel] {
-        if let match = pending[source] { return try await match.value }
+        let key = AppRepository.sourceKey(source)
+        if let match = pending[key] { return try await match.value }
         let operation = Task { () throws -> [FSAppModel] in
             await reserve()
             defer { release() }
-            guard let url = URL(string: source) else { throw URLError(.badURL) }
+            guard let url = URL(string: key) else { throw URLError(.badURL) }
             let data = try await Self.metadata(at: url)
             let values = try await Task.detached(priority: .utility) {
-                let values = try Self.decode(data, source: source)
-                RepoCatalogCache.shared.store(apps: values, for: source)
+                let values = try Self.decode(data, source: key)
+                RepoCatalogCache.shared.store(apps: values, for: key)
                 return values
             }.value
             return values
         }
-        pending[source] = operation
-        defer { pending.removeValue(forKey: source) }
+        pending[key] = operation
+        defer { pending.removeValue(forKey: key) }
         return try await operation.value
     }
 
@@ -161,7 +162,7 @@ final class FlekCatalogListModel: ObservableObject {
     private var epoch: UInt64 = 0
     private var nextPage = 0
     private var hasNext = true
-    private var pages = Set<[Int]>()
+    private var pages = Set<String>()
     private var retryRefresh = false
     private var activeRemoteQuery = ""
     private var sourceSelected = true
@@ -200,10 +201,8 @@ final class FlekCatalogListModel: ObservableObject {
         selectedCategoryID = value
         invalidate(clear: true)
         let expected = epoch
-        isLoading = true
         Task {
             guard expected == epoch else { return }
-            isLoading = false
             await fetchApps()
         }
     }
@@ -313,7 +312,7 @@ final class FlekCatalogListModel: ObservableObject {
                 retryRefresh = false
             case .flekstore:
                 var page = replacing ? 0 : nextPage
-                var history = replacing ? Set<[Int]>() : pages
+                var history = replacing ? Set<String>() : pages
                 var existing = replacing ? Set<Int>() : Set(apps.map(\.id))
                 // A page hidden by user preferences is not an end-of-catalog signal.
                 while current() {
@@ -336,8 +335,10 @@ final class FlekCatalogListModel: ObservableObject {
                         retryRefresh = false
                         return
                     }
-                    // Reject broken pagination rather than repeatedly requesting the same page.
-                    guard history.insert(rows.map(\.id).sorted()).inserted else { throw URLError(.cannotParseResponse) }
+                    // Reject a repeated request rather than repeatedly requesting the
+                    // same page when a server ignores the cursor.
+                    let pageKey = "\(filter ?? "updates")|\(query)|\(page)"
+                    guard history.insert(pageKey).inserted else { throw URLError(.cannotParseResponse) }
                     page += 1
                     let visible = rows.filter { (showAdult || $0.app_isAdult != 1) && existing.insert($0.id).inserted }
                     if visible.isEmpty {
@@ -356,7 +357,9 @@ final class FlekCatalogListModel: ObservableObject {
             }
         } catch {
             guard current() else { return }
-            retryRefresh = replacing
+            // A failed page is retryable too. Retrying replaces the current
+            // snapshot, so a transient page failure cannot strand the list.
+            retryRefresh = true
             errorMessage = "lc.flek.loadFailed".loc
         }
     }

@@ -246,11 +246,8 @@ struct LCTabView: View {
     
     private func setupInitialRepositoriesIfNeeded() {
         let didSetupKey = "DidSetupDefaultRepositories"
-        
-        guard !UserDefaults.standard.bool(forKey: didSetupKey) else {
-            return
-        }
-        
+        guard !UserDefaults.standard.bool(forKey: didSetupKey) else { return }
+
         let defaultApps: [AppRepository] = [
             AppRepository(
                 name: "FlekSt0re Lib",
@@ -277,12 +274,23 @@ struct LCTabView: View {
                 isSelected: false
             )
         ]
-        
-        if let data = try? JSONEncoder().encode(defaultApps) {
+
+        // First-run seeding must merge with a repository list already saved by
+        // the user. It must not replace a custom source or their selected source.
+        var repositories = FlekInstallerView.loadRepos()
+        var keys = Set(repositories.map(\.stableID))
+        for repository in defaultApps where keys.insert(repository.stableID).inserted {
+            repositories.append(repository)
+        }
+        if !repositories.contains(where: { $0.isSelected }), !repositories.isEmpty {
+            let selectedIndex = repositories.firstIndex(where: { FlekInstallerView.isFlekstore($0) })
+                ?? repositories.startIndex
+            repositories[selectedIndex].isSelected = true
+        }
+        if let data = try? JSONEncoder().encode(repositories) {
             UserDefaults.standard.set(data, forKey: "savedRepositories")
         }
         UserDefaults.standard.set(true, forKey: didSetupKey)
-        
     }
     @MainActor
     private func runStartupIfNeeded() {

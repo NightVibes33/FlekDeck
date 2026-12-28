@@ -51,7 +51,7 @@ struct FlekSourcesPopup: View {
             .alert("lc.common.error".loc, isPresented: $showError) {
                 Button("lc.common.ok".loc) {}
             } message: { Text(errorMessage) }
-            .alert(String(localized: "Remove Source"), isPresented: Binding(
+            .alert("Remove Source".loc, isPresented: Binding(
                 get: { pendingDelete != nil },
                 set: { if !$0 { pendingDelete = nil } })) {
                 Button("lc.common.delete".loc, role: .destructive) {
@@ -73,7 +73,7 @@ struct FlekSourcesPopup: View {
             HStack(spacing: 16) {
                 Image(systemName: "link").font(.system(size: 22)).foregroundStyle(Color(white: 0.45))
                 TextField("", text: $newRepoURL)
-                    .accessibilityLabel(Text("Source URL"))
+                    .accessibilityLabel(Text("Source URL".loc))
                     .font(.system(size: 14))
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -111,7 +111,7 @@ struct FlekSourcesPopup: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("lc.flek.connectedSources".loc).font(.system(size: 15, weight: .semibold)).foregroundStyle(.secondary)
             VStack(spacing: 8) {
-                ForEach(repos) { repo in
+                ForEach(repos, id: \.stableID) { repo in
                     sourceRow(repo)
                 }
             }
@@ -131,7 +131,7 @@ struct FlekSourcesPopup: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text("Remove \(repo.name)"))
+                .accessibilityLabel(Text("\("Remove Source".loc) \(repo.name)"))
             }
 
             if editing {
@@ -169,21 +169,29 @@ struct FlekSourcesPopup: View {
                 .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("\(repo.name), \(isDefault ? "lc.flek.defaultSource".loc : repo.sourceURL)"))
+        .accessibilityAddTraits(repo.isSelected ? .isSelected : [])
     }
 
     // MARK: Logic
 
     private func select(_ repo: AppRepository) {
-        repos = repos.map { var r = $0; r.isSelected = (r.id == repo.id); return r }
+        repos = repos.map { var r = $0; r.isSelected = (r.stableID == repo.stableID); return r }
         save()
         onSelect(repo)
     }
 
     private func delete(_ repo: AppRepository) {
         guard repo.sourceURL != "Default app catalog" else { return }
-        repos.removeAll { $0.id == repo.id }
-        if !repos.contains(where: { $0.isSelected }), !repos.isEmpty { repos[0].isSelected = true }
-        save()
+        repos.removeAll { $0.stableID == repo.stableID }
+        if !repos.contains(where: { $0.isSelected }), !repos.isEmpty {
+            repos[0].isSelected = true
+            save()
+            onSelect(repos[0])
+        } else {
+            save()
+        }
     }
 
     private func save() {
@@ -201,15 +209,17 @@ struct FlekSourcesPopup: View {
         }
         let key = AppRepository.sourceKey(trimmed)
         func alreadyAdded() -> Bool { repos.contains { AppRepository.sourceKey($0.sourceURL) == key } }
-        guard !alreadyAdded() else { showErr(String(localized: "Source already added")); return }
+        guard !alreadyAdded() else { showErr("Source already added".loc); return }
         let originalDraft = newRepoURL
         isAdding = true
         defer { isAdding = false }
         do {
             let repo = try await AppRepository.readManifest(at: url)
             guard !Task.isCancelled else { return }
-            guard !alreadyAdded() else { showErr(String(localized: "Source already added")); return }
-            repos.append(repo)
+            guard !alreadyAdded() else { showErr("Source already added".loc); return }
+            var newRepo = repo
+            newRepo.isSelected = repos.isEmpty
+            repos.append(newRepo)
             save()
             if newRepoURL == originalDraft { newRepoURL = "" }
         } catch {

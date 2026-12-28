@@ -11,7 +11,7 @@ private enum LCStorageSummaryCategory {
 
 private struct LCStorageSummaryDisplayItem: Identifiable {
     let category: LCStorageSummaryCategory
-    let size: Int64
+    let size: Int64?
 
     var id: LCStorageSummaryCategory { category }
 
@@ -53,12 +53,14 @@ private struct LCStorageSummaryDisplayItem: Identifiable {
 private struct LCStorageSummaryBarView: View {
     let items: [LCStorageSummaryDisplayItem]
 
-    private var totalSize: Int64 {
-        items.reduce(0) { $0 + $1.size }
+    private var totalSize: Int64? {
+        let values = items.compactMap(\.size)
+        guard values.count == items.count else { return nil }
+        return values.reduce(0, +)
     }
 
     var body: some View {
-        if totalSize > 0 {
+        if let totalSize, totalSize > 0 {
             GeometryReader { geometry in
                 HStack(spacing: 2) {
                     ForEach(items) { item in
@@ -75,13 +77,14 @@ private struct LCStorageSummaryBarView: View {
     }
 
     private func segmentWidth(for item: LCStorageSummaryDisplayItem, totalWidth: CGFloat) -> CGFloat {
-        guard totalSize > 0 else { return 0 }
+        guard let totalSize, totalSize > 0 else { return 0 }
 
         let spacing: CGFloat = 2
         let totalSpacing = max(0, CGFloat(items.count - 1) * spacing)
         let availableWidth = max(0, totalWidth - totalSpacing)
 
-        return max(0, availableWidth * CGFloat(item.size) / CGFloat(totalSize))
+        guard let itemSize = item.size else { return 0 }
+        return max(0, availableWidth * CGFloat(itemSize) / CGFloat(totalSize))
     }
 }
 
@@ -120,7 +123,7 @@ struct LCStorageSummarySection: View {
                 if let breakdown {
                     let displayItems = self.displayItems
                     let consistent = hasConsistentTotals(breakdown)
-                    let graphItems = displayItems.filter { $0.size > 0 }
+                                let graphItems = displayItems.filter { ($0.size ?? 0) > 0 }
 
                     if !consistent {
                         Text("lc.storage.inconsistentTotals".loc)
@@ -159,16 +162,19 @@ struct LCStorageSummarySection: View {
     }
 
     private func hasConsistentTotals(_ snapshot: LCStorageBreakdown) -> Bool {
+        guard let appBundleSize = snapshot.appBundleSize,
+              let otherSize = snapshot.otherSize,
+              let totalSize = snapshot.totalSize else { return false }
         var sum: Int64 = 0
-        for value in [snapshot.appBundleSize, snapshot.containersSize,
+        for value in [appBundleSize, snapshot.containersSize,
                       snapshot.temporaryFilesSize, snapshot.appGroupSize,
-                      snapshot.tweaksSize, snapshot.otherSize] {
+                      snapshot.tweaksSize, otherSize] {
             guard value >= 0 else { return false }
             let result = sum.addingReportingOverflow(value)
             guard !result.overflow else { return false }
             sum = result.partialValue
         }
-        return snapshot.totalSize == sum
+        return totalSize == sum
     }
 
     private func hasUnmeasuredBundle(_ snapshot: LCStorageBreakdown) -> Bool {
@@ -270,7 +276,16 @@ struct LCInstalledAppsSection: View {
     }
 
     private func storageAppPrecedes(_ lhs: LCAppStorageItem, _ rhs: LCAppStorageItem) -> Bool {
-        if lhs.totalSize != rhs.totalSize { return lhs.totalSize > rhs.totalSize }
+        switch (lhs.totalSize, rhs.totalSize) {
+        case let (left?, right?) where left != right:
+            return left > right
+        case (nil, _?):
+            return false
+        case (_?, nil):
+            return true
+        default:
+            break
+        }
         let nameOrder = lhs.appModel.displayName.localizedCaseInsensitiveCompare(rhs.appModel.displayName)
         if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
         return storageAppFields(lhs).lexicographicallyPrecedes(storageAppFields(rhs))
