@@ -10,6 +10,16 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct HelpSheetModifier: ViewModifier {
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) {
+            LCHelpView(isPresent: $isPresented)
+        }
+    }
+}
+
 private struct CustomSortSheetModifier: ViewModifier {
     @Binding var isPresented: Bool
 
@@ -678,9 +688,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             SafariView(url: $safariViewURL)
         }
         .eraseForXcode27()
-        .sheet(isPresented: $helpPresent) {
-            LCHelpView(isPresent: $helpPresent)
-        }
+        .modifier(HelpSheetModifier(isPresented: $helpPresent))
         .modifier(CustomSortSheetModifier(isPresented: $customSortViewPresent))
         .onAppear(perform: handleInitialAppearance)
         .onChange(of: sharedModel.deepLink) { link in
