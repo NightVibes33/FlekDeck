@@ -10,6 +10,37 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct GeneratedIconStyleAlertModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let select: (GeneratedIconStyle?) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "lc.appList.generatedIconStyleSelector.title".loc,
+            isPresented: $isPresented
+        ) {
+            Button {
+                select(.Light)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.light".loc)
+            }
+            Button {
+                select(.Dark)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.dark".loc)
+            }
+            Button {
+                select(.Original)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.original".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                select(nil)
+            }
+        }
+    }
+}
+
 private struct JITModalSheetModifier: ViewModifier {
     @Binding var isPresented: Bool
     let onDismiss: () -> Void
@@ -652,26 +683,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } message: {
             Text("lc.appBanner.confirmRunWhenMultitasking".loc)
         }
-        .alert("lc.appList.generatedIconStyleSelector.title".loc, isPresented:$generatedIconStyleSelector.show) {
-            Button {
-                generatedIconStyleSelector.close(result: .Light)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.light".loc)
-            }
-            Button {
-                generatedIconStyleSelector.close(result: .Dark)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.dark".loc)
-            }
-            Button {
-                generatedIconStyleSelector.close(result: .Original)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.original".loc)
-            }
-            Button("lc.common.cancel".loc, role: .cancel) {
-                generatedIconStyleSelector.close(result: nil)
-            }
-        }
+        .modifier(GeneratedIconStyleAlertModifier(
+            isPresented: $generatedIconStyleSelector.show,
+            select: selectGeneratedIconStyle
+        ))
         .textFieldAlert(
             isPresented: $webViewUrlInput.show,
             title:  "lc.appList.enterUrlTip".loc,
@@ -794,6 +809,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         try await installIpaFile(fileURL, item: item)
+    }
+
+    private func selectGeneratedIconStyle(_ style: GeneratedIconStyle?) {
+        generatedIconStyleSelector.close(result: style)
     }
 
     private func dismissJITModal() {
