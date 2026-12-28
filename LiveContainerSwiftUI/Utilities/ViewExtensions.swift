@@ -74,9 +74,94 @@ extension View {
     }
 }
 
+// Keep the original UIDocumentPicker / UIAlertController experience, but
+// resolve its presenter from the *view's actual window*. FlekDeck presents
+// Settings and Installer in a managed internal page/scene, which is not always
+// SceneDelegate.window; presenting from the latter made both actions silent.
+private final class LCOriginalModalWindowReference {
+    weak var window: UIWindow?
+}
+
+private struct LCOriginalModalWindowAnchor: UIViewRepresentable {
+    let reference: LCOriginalModalWindowReference
+
+    func makeUIView(context: Context) -> LCOriginalModalWindowProbe {
+        let view = LCOriginalModalWindowProbe()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.reference = reference
+        return view
+    }
+
+    func updateUIView(_ view: LCOriginalModalWindowProbe, context: Context) {
+        view.reference = reference
+        view.resolve()
+    }
+}
+
+private final class LCOriginalModalWindowProbe: UIView {
+    weak var reference: LCOriginalModalWindowReference?
+    private weak var lastWindow: UIWindow?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        resolve()
+    }
+
+    func resolve() {
+        if let window {
+            reference?.window = window
+            lastWindow = window
+        } else if reference?.window === lastWindow {
+            reference?.window = nil
+            lastWindow = nil
+        }
+    }
+}
+
+private enum LCOriginalModalPresenter {
+    static func topController(in sourceWindow: UIWindow?) -> UIViewController? {
+        guard let sourceWindow, !sourceWindow.isHidden,
+              var controller = sourceWindow.rootViewController else { return nil }
+        while let presented = controller.presentedViewController {
+            guard !presented.isBeingDismissed else { return nil }
+            controller = presented
+        }
+        guard controller.viewIfLoaded?.window === sourceWindow,
+              !controller.isBeingDismissed else { return nil }
+        return controller
+    }
+
+    // UIKit may still be dismissing a menu when its action fires. Allow a
+    // bounded delay, then fail instead of leaving the binding stuck.
+    static func present(_ modal: UIViewController,
+                        reference: LCOriginalModalWindowReference,
+                        isCurrent: @escaping () -> Bool,
+                        onFailure: @escaping () -> Void,
+                        retries: Int = 5) {
+        guard isCurrent() else { return }
+        guard let presenter = topController(in: reference.window),
+              presenter.transitionCoordinator == nil else {
+            guard retries > 0 else { onFailure(); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                present(modal, reference: reference, isCurrent: isCurrent,
+                        onFailure: onFailure, retries: retries - 1)
+            }
+            return
+        }
+        presenter.present(modal, animated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard isCurrent(), modal.presentingViewController == nil,
+                  modal.viewIfLoaded?.window == nil else { return }
+            onFailure()
+        }
+    }
+}
+
 public struct DocModifier: ViewModifier {
     @EnvironmentObject var sceneDelegate: SceneDelegate
     @State private var docController: UIDocumentPickerViewController?
+    @State private var presentationAnchor = LCOriginalModalWindowReference()
     @State private var delegate : UIDocumentPickerDelegate
     
     @Binding var isPresented: Bool
@@ -96,22 +181,32 @@ public struct DocModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        content.onChange(of: isPresented) { isPresented in
-            if isPresented, docController == nil {
-                let controller = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
-                controller.allowsMultipleSelection = multiple
-                controller.delegate = delegate
-                self.docController = controller
-                var topVC = sceneDelegate.window?.rootViewController
-                while let presented = topVC?.presentedViewController {
-                    topVC = presented
+        content
+            .background(LCOriginalModalWindowAnchor(reference: presentationAnchor))
+            .onChange(of: isPresented) { isPresented in
+                if isPresented, docController == nil {
+                    let controller = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+                    controller.allowsMultipleSelection = multiple
+                    controller.delegate = delegate
+                    self.docController = controller
+                    // A Menu tap dismisses its own UIKit presentation first.
+                    // Present the original Files picker from the Installer's
+                    // window on the following runloop, not the boot screen.
+                    DispatchQueue.main.async {
+                        LCOriginalModalPresenter.present(controller, reference: self.presentationAnchor,
+                            isCurrent: { self.isPresented && self.docController === controller },
+                            onFailure: {
+                                guard self.isPresented, self.docController === controller else { return }
+                                self.docController = nil
+                                self.isPresented = false
+                                onDismiss()
+                            })
+                    }
+                } else if !isPresented, let docController = docController {
+                    docController.dismiss(animated: true)
+                    self.docController = nil
                 }
-                topVC?.present(controller, animated: true)
-            } else if !isPresented, let docController = docController {
-                docController.dismiss(animated: true)
-                self.docController = nil
             }
-        }
     }
 
     private func shutdown() {
@@ -142,6 +237,7 @@ public struct DocModifier: ViewModifier {
 public struct TextFieldAlertModifier: ViewModifier {
     @EnvironmentObject var sceneDelegate: SceneDelegate
     @State private var alertController: UIAlertController?
+    @State private var presentationAnchor = LCOriginalModalWindowReference()
 
     @Binding var isPresented: Bool
 
@@ -152,20 +248,27 @@ public struct TextFieldAlertModifier: ViewModifier {
     let actionCancel: (String?) -> Void
 
     public func body(content: Content) -> some View {
-        content.onChange(of: isPresented) { isPresented in
-            if isPresented, alertController == nil {
-                let alertController = makeAlertController()
-                self.alertController = alertController
-                var topVC = sceneDelegate.window?.rootViewController
-                while let presented = topVC?.presentedViewController {
-                    topVC = presented
+        content
+            .background(LCOriginalModalWindowAnchor(reference: presentationAnchor))
+            .onChange(of: isPresented) { isPresented in
+                if isPresented, alertController == nil {
+                    let alertController = makeAlertController()
+                    self.alertController = alertController
+                    DispatchQueue.main.async {
+                        LCOriginalModalPresenter.present(alertController, reference: self.presentationAnchor,
+                            isCurrent: { self.isPresented && self.alertController === alertController },
+                            onFailure: {
+                                guard self.isPresented, self.alertController === alertController else { return }
+                                self.alertController = nil
+                                self.isPresented = false
+                                self.actionCancel(nil)
+                            })
+                    }
+                } else if !isPresented, let alertController = alertController {
+                    alertController.dismiss(animated: true)
+                    self.alertController = nil
                 }
-                topVC?.present(alertController, animated: true)
-            } else if !isPresented, let alertController = alertController {
-                alertController.dismiss(animated: true)
-                self.alertController = nil
             }
-        }
     }
 
     private func makeAlertController() -> UIAlertController {

@@ -473,7 +473,10 @@ final class LCSpringboardIconCell: UICollectionViewCell {
         currentFraction = 0
         contentView.alpha = 1
         contentView.isHidden = false
-        glassBackgroundView?.isHidden = false
+        let backgrounds = LCUtils.appGroupUserDefault.object(
+            forKey: FlekDeckKeys.showAppCardBackgrounds) as? Bool ?? true
+        glassBackgroundView?.isHidden = !backgrounds
+        glassBackgroundView?.alpha = backgrounds ? 1 : 0
         isUserInteractionEnabled = true
         isPlaceholderCell = false
         onDeleteTap = nil
@@ -524,6 +527,14 @@ final class LCSpringboardIconCell: UICollectionViewCell {
             isUserInteractionEnabled = false
             isPlaceholderCell = true
         }
+        // The live Personalization toggle must affect UIKit springboard tiles,
+        // not only the SwiftUI fallback grid. Read when a cell is configured;
+        // viewWillAppear refreshes visible cells after leaving Settings.
+        let backgrounds = LCUtils.appGroupUserDefault.object(
+            forKey: FlekDeckKeys.showAppCardBackgrounds) as? Bool ?? true
+        let visible = !isPlaceholderCell && backgrounds
+        glassBackgroundView?.isHidden = !visible
+        glassBackgroundView?.alpha = visible ? 1 : 0
     }
 
     /// Sets the title, prefixed with the shared mark when the app's data lives
@@ -767,7 +778,7 @@ final class LCSpringboardIconCell: UICollectionViewCell {
 
         // 1. Card background — recreate instead of snapshotting
         // (UIVisualEffectView snapshots are unreliable, especially UIGlassEffect)
-        if let glass = glassBackgroundView {
+        if let glass = glassBackgroundView, !glass.isHidden {
             let bgCopy: UIVisualEffectView
             if #available(iOS 26, *) {
                 bgCopy = UIVisualEffectView(effect: UIGlassEffect(style: .regular))

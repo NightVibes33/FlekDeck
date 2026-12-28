@@ -243,6 +243,7 @@ enum FlekHomeListRow {
 }
 
 struct FlekAppRow<Icon: View>: View {
+    @AppStorage(FlekDeckKeys.showAppCardBackgrounds, store: LCUtils.appGroupUserDefault) private var showCardBackgrounds = true
     let title: String
     var subtitle: String?
     var isNew: Bool = false
@@ -320,8 +321,11 @@ struct FlekAppRow<Icon: View>: View {
             // are one material. `flekGlassCard` is deliberately not used here:
             // it would take the Liquid Glass path on iOS 26, and rows are not
             // opting into that yet.
-            FlekGlassBackground(cornerRadius: 20, tint: FlekHomeListRow.surfaceTint)
+            if showCardBackgrounds {
+                FlekGlassBackground(cornerRadius: 20, tint: FlekHomeListRow.surfaceTint)
+            }
         }
+        .contentShape(Rectangle())
     }
 }
 
@@ -373,6 +377,7 @@ private struct CancelInstallContextMenu: UIViewRepresentable {
 
 /// List-layout row for the in-progress install.
 struct FlekInstallRow: View {
+    @AppStorage(FlekDeckKeys.showAppCardBackgrounds, store: LCUtils.appGroupUserDefault) private var showCardBackgrounds = true
     let state: FlekInstallState
 
     var body: some View {
@@ -397,7 +402,10 @@ struct FlekInstallRow: View {
             // are one material. `flekGlassCard` is deliberately not used here:
             // it would take the Liquid Glass path on iOS 26, and rows are not
             // opting into that yet.
-            FlekGlassBackground(cornerRadius: 20, tint: FlekHomeListRow.surfaceTint)
+            if showCardBackgrounds {
+                FlekGlassBackground(cornerRadius: 20, tint: FlekHomeListRow.surfaceTint)
+            }
         }
+        .contentShape(Rectangle())
     }
 }

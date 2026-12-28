@@ -1,0 +1,41 @@
+name: FlekDeck isolated UI component screenshots
+
+on:
+  push:
+    branches:
+      - temp/clean-shell-updates
+    paths:
+      - '.github/workflows/flek-ui-components.yml'
+      - 'Tests/UIComponentHost/**'
+      - 'LiveContainerSwiftUI/FlekDeck/Home/FlekAppCard.swift'
+      - 'LiveContainerSwiftUI/FlekDeck/Design/FlekDeckTheme.swift'
+      - 'LiveContainerSwiftUI/Utilities/ViewExtensions.swift'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  component-simulator:
+    if: github.ref == 'refs/heads/temp/clean-shell-updates'
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Test only standalone ordinary UI components
+        shell: bash
+        run: |
+          if [[ -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          fi
+          bash Tests/UIComponentHost/run.sh
+      - name: Retain actual component screenshots and test result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flekdeck-isolated-ui-component-results
+          path: ui-component-results/
+          if-no-files-found: warn
