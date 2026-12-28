@@ -10,6 +10,17 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct SafariCoverModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var url: URL
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $isPresented) {
+            SafariView(url: $url)
+        }
+    }
+}
+
 private struct HelpSheetModifier: ViewModifier {
     @Binding var isPresented: Bool
 
@@ -684,9 +695,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 await installFromPlist(urlStr: urlStr)
             })
         }
-        .fullScreenCover(isPresented: $safariViewOpened) {
-            SafariView(url: $safariViewURL)
-        }
+        .modifier(SafariCoverModifier(isPresented: $safariViewOpened, url: $safariViewURL))
         .eraseForXcode27()
         .modifier(HelpSheetModifier(isPresented: $helpPresent))
         .modifier(CustomSortSheetModifier(isPresented: $customSortViewPresent))
