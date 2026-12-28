@@ -647,18 +647,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $customSortViewPresent) {
             LCCustomSortView()
         }
-        .onAppear() {
-            if !isViewAppeared {
-                if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
-                    Task { await openWebView(urlString: webpageUrlStr) }
-                    UserDefaults.standard.set(nil, forKey: "webPageToOpen")
-                }
-                
-                guard sharedModel.selectedTab == .apps, let link = sharedModel.deepLink else { return }
-                sharedModel.deepLink = nil
-                handleURL(url: link)
-                isViewAppeared = true
-            }
+        .onAppear {
+            handleInitialAppearance()
         }
         .onChange(of: sharedModel.deepLink) { link in
             guard sharedModel.selectedTab == .apps, let link else { return }
@@ -2405,6 +2395,20 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         installQueue.dismissFailed(item)
         failedInstallItem = nil
         rebuildOrderedHomeItems()
+    }
+
+    private func handleInitialAppearance() {
+        if !isViewAppeared {
+            if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
+                Task { await openWebView(urlString: webpageUrlStr) }
+                UserDefaults.standard.set(nil, forKey: "webPageToOpen")
+            }
+            
+            guard sharedModel.selectedTab == .apps, let link = sharedModel.deepLink else { return }
+            sharedModel.deepLink = nil
+            handleURL(url: link)
+            isViewAppeared = true
+        }
     }
 
     func promptForGeneratedIconStyle() async -> GeneratedIconStyle? {
