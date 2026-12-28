@@ -1,0 +1,329 @@
+name: Build FlekDeck unsigned IPA (ARM64 Linux Xcode guest)
+
+concurrency:
+  group: flekdeck-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - temp/clean-shell-updates
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out the selected branch and submodules
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Discover project inputs and verify required source resources
+        id: inspect
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t project_paths < <(find . -maxdepth 1 -type d -name '*.xcodeproj' -print | sort)
+          if [ "${#project_paths[@]}" -ne 1 ]; then
+            echo "Expected exactly one root Xcode project, found: ${#project_paths[@]}" >&2
+            printf '%s\n' "${project_paths[@]}" >&2
+            exit 1
+          fi
+
+          project_path="${project_paths[0]#./}"
+          project_file="$project_path/project.pbxproj"
+          test -f "$project_file"
+
+          mapfile -t scheme_paths < <(find "$project_path/xcshareddata/xcschemes" -maxdepth 1 -type f -name '*.xcscheme' -print | sort)
+          scheme_path=""
+          for candidate in "${scheme_paths[@]}"; do
+            if grep -q 'BuildableName = ".*\.app"' "$candidate"; then
+              scheme_path="$candidate"
+              break
+            fi
+          done
+          test -n "$scheme_path"
+
+          mapfile -t scheme_values < <(python3 - "$scheme_path" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(sys.argv[1]).getroot()
+          for reference in root.iter("BuildableReference"):
+              buildable_name = reference.attrib.get("BuildableName", "")
+              if buildable_name.endswith(".app"):
+                  print(reference.attrib["BlueprintName"])
+                  print(buildable_name[:-4])
+                  break
+          else:
+              raise SystemExit("No application BuildableReference was found")
+          PY
+          )
+          test "${#scheme_values[@]}" -eq 2
+          scheme_name="${scheme_values[0]}"
+          app_name="${scheme_values[1]}"
+
+          grep -q "BlueprintName = \"$scheme_name\"" "$scheme_path" || true
+          grep -q "PRODUCT_NAME = $app_name;" "$project_file"
+          grep -q "INFOPLIST_FILE = LiveContainer/Info.plist;" "$project_file"
+
+          target_settings="$(grep -B40 -A5 -m1 "PRODUCT_NAME = $app_name;" "$project_file")"
+          project_deployment_target="$(printf '%s\n' "$target_settings" | awk -F'= ' '/IPHONEOS_DEPLOYMENT_TARGET = / {gsub(/;/, "", $2); print $2; exit}')"
+          bundle_id="$(printf '%s\n' "$target_settings" | awk -F'= ' '/PRODUCT_BUNDLE_IDENTIFIER = / {gsub(/;/, "", $2); print $2; exit}')"
+          test -n "$project_deployment_target"
+          test -n "$bundle_id"
+
+          if grep -Eq '^[[:space:]]*ARCHS[[:space:]]*=[[:space:]]*arm64e[[:space:]]*;' "$project_file"; then
+            architecture="arm64e"
+          elif grep -Eq '^[[:space:]]*ARCHS[[:space:]]*=[[:space:]]*arm64[[:space:]]*;' "$project_file"; then
+            architecture="arm64"
+          else
+            architecture="arm64"
+          fi
+
+          source_roots=(
+            LiveContainer
+            LiveContainerSwiftUI
+            TweakLoader
+            ZSign
+            TestJITLess
+            LiveProcess
+            SideStoreSupport
+            LaunchAppExtension
+            ShareExtension
+            MultitaskSupport
+            Resources
+            litehook
+          )
+          for source_root in "${source_roots[@]}"; do
+            test -e "$source_root" || {
+              echo "Required Xcode source/resource folder is missing: $source_root" >&2
+              exit 1
+            }
+          done
+
+          required_source_paths=(
+            "$project_file"
+            "$project_path/xcshareddata/xcschemes/$scheme_name.xcscheme"
+            xcconfigs/Global.xcconfig
+            xcconfigs/LiveContainer.xcconfig
+            LiveContainer/Info.plist
+            Resources/Assets.xcassets
+            Resources/Localizable.xcstrings
+            Resources/Settings.bundle/Root.plist
+            Resources/Frameworks/CydiaSubstrate.framework
+            entitlements.xml
+            OpenSSL/Frameworks/OpenSSL.xcframework
+          )
+          for required_path in "${required_source_paths[@]}"; do
+            test -e "$required_path" || {
+              echo "Required project resource/dependency is missing: $required_path" >&2
+              exit 1
+            }
+          done
+
+          requested_deployment_target="27.0"
+
+          {
+            echo "project_path=$project_path"
+            echo "scheme_name=$scheme_name"
+            echo "app_name=$app_name"
+            echo "bundle_id=$bundle_id"
+            echo "architecture=$architecture"
+            echo "project_deployment_target=$project_deployment_target"
+            echo "requested_deployment_target=$requested_deployment_target"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "PROJECT_PATH=$project_path"
+            echo "SCHEME_NAME=$scheme_name"
+            echo "APP_NAME=$app_name"
+            echo "BUNDLE_ID=$bundle_id"
+            echo "BUILD_ARCH=$architecture"
+            echo "ARCHIVE_PATH=$GITHUB_WORKSPACE/build/$app_name.xcarchive"
+          } >> "$GITHUB_ENV"
+
+          echo "Project: $project_path"
+          echo "Scheme: $scheme_name"
+          echo "Product: $app_name.app"
+          echo "Bundle identifier: $bundle_id"
+          echo "Project deployment target: iOS $project_deployment_target"
+          echo "Archive deployment target: iOS $requested_deployment_target"
+          echo "Selected architecture: $architecture"
+
+      - name: Archive inside the Xcode guest
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+        with:
+          project-dir: ${{ github.workspace }}
+          prepare-swiftpm: "true"
+          toolchain-tag: "toolchain-xcode-27.3"
+          timeout: "3300"
+          command: |
+            set -euo pipefail
+            cd /work/workspace
+            rm -rf "build/${{ steps.inspect.outputs.app_name }}.xcarchive"
+            mkdir -p build
+
+            xcodebuild archive               -project "${{ steps.inspect.outputs.project_path }}"               -scheme "${{ steps.inspect.outputs.scheme_name }}"               -configuration Release               -sdk iphoneos               -destination 'generic/platform=iOS'               -archivePath "$PWD/build/${{ steps.inspect.outputs.app_name }}.xcarchive"               -clonedSourcePackagesDirPath /work/SourcePackages               -disableAutomaticPackageResolution               -skipPackageUpdates               -skipMacroValidation               -skipPackagePluginValidation               IPHONEOS_DEPLOYMENT_TARGET=${{ steps.inspect.outputs.requested_deployment_target }}               CODE_SIGNING_ALLOWED=NO               CODE_SIGNING_REQUIRED=NO               CODE_SIGN_IDENTITY=""               ARCHS=${{ steps.inspect.outputs.architecture }}               ONLY_ACTIVE_ARCH=NO
+
+      - name: Locate the archived app, verify resources, and create the IPA
+        id: package
+        shell: bash
+        env:
+          ARCHIVE_PATH: ${{ github.workspace }}/build/${{ steps.inspect.outputs.app_name }}.xcarchive
+          EXPECTED_APP_NAME: ${{ steps.inspect.outputs.app_name }}
+          EXPECTED_BUNDLE_ID: ${{ steps.inspect.outputs.bundle_id }}
+        run: |
+          set -euo pipefail
+
+          test -d "$ARCHIVE_PATH"
+          products_path="$ARCHIVE_PATH/Products/Applications"
+          test -d "$products_path"
+
+          mapfile -t apps < <(find "$products_path" -mindepth 1 -maxdepth 1 -type d -name '*.app' -print | sort)
+          if [ "${#apps[@]}" -ne 1 ]; then
+            echo "Expected exactly one archived application, found: ${#apps[@]}" >&2
+            printf '%s\n' "${apps[@]}" >&2
+            exit 1
+          fi
+
+          app_path="${apps[0]}"
+          app_name="$(basename "$app_path" .app)"
+          test "$app_name" = "$EXPECTED_APP_NAME"
+
+          python3 - "$app_path/Info.plist" "$EXPECTED_BUNDLE_ID" "$app_name" <<'PY'
+          import os
+          import plistlib
+          import sys
+
+          info_path, expected_bundle_id, app_name = sys.argv[1:]
+          with open(info_path, "rb") as handle:
+              info = plistlib.load(handle)
+
+          executable = info.get("CFBundleExecutable")
+          bundle_id = info.get("CFBundleIdentifier")
+          package_type = info.get("CFBundlePackageType")
+
+          if package_type != "APPL":
+              raise SystemExit(f"Unexpected CFBundlePackageType: {package_type!r}")
+          if bundle_id != expected_bundle_id:
+              raise SystemExit(f"Unexpected bundle identifier: {bundle_id!r}")
+          if not executable:
+              raise SystemExit("CFBundleExecutable is missing")
+          executable_path = os.path.join(os.path.dirname(info_path), executable)
+          if not os.path.isfile(executable_path):
+              raise SystemExit(f"Archived executable is missing: {executable_path}")
+          print(f"Verified {app_name}.app ({bundle_id}, executable {executable})")
+          PY
+
+          required_bundle_paths=(
+            "$app_path/Info.plist"
+            "$app_path/Assets.car"
+            "$app_path/Settings.bundle/Root.plist"
+          )
+          for required_path in "${required_bundle_paths[@]}"; do
+            test -e "$required_path" || {
+              echo "Required archived app resource is missing: $required_path" >&2
+              exit 1
+            }
+          done
+
+          localized_sources=()
+          while IFS= read -r -d '' localization_dir; do
+            localized_sources+=( "$localization_dir" )
+          done < <(find Resources -mindepth 1 -maxdepth 1 -type d -name '*.lproj' -print0 | sort -z)
+          test "${#localized_sources[@]}" -gt 0
+
+          for localization_dir in "${localized_sources[@]}"; do
+            localization="$(basename "$localization_dir")"
+            test -d "$app_path/$localization" || {
+              echo "Required localization bundle is missing: $app_path/$localization" >&2
+              exit 1
+            }
+            while IFS= read -r -d '' source_file; do
+              relative_file="${source_file#Resources/}"
+              test -f "$app_path/$relative_file" || {
+                echo "Required localized resource is missing: $app_path/$relative_file" >&2
+                exit 1
+              }
+            done < <(find "$localization_dir" -type f -print0 | sort -z)
+          done
+
+          required_components=(
+            LiveContainerSwiftUI.framework
+            LiveContainerShared.framework
+            SideStoreSupport.framework
+            OpenSSL.framework
+            CydiaSubstrate.framework
+            TweakLoader.dylib
+            ZSign.dylib
+            TestJITLess.dylib
+            LaunchAppExtension.appex
+            ShareExtension.appex
+            LiveProcess.appex
+          )
+          for component in "${required_components[@]}"; do
+            find "$app_path" -name "$component" -print -quit | grep -q . || {
+              echo "Required embedded project component is missing: $component" >&2
+              exit 1
+            }
+          done
+
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          cp -R "$app_path" "build/Payload/$app_name.app"
+
+          ipa_path="build/$app_name-unsigned.ipa"
+          rm -f "$ipa_path" build/SHA256SUMS.txt
+          (
+            cd build
+            zip -qry "$(basename "$ipa_path")" Payload
+          )
+
+          test -s "$ipa_path"
+          unzip -t "$ipa_path" >/dev/null
+          unzip -l "$ipa_path" | tee build/IPA-CONTENTS.txt
+          unzip -l "$ipa_path" | grep -Fq "Payload/$app_name.app/Info.plist"
+
+          for required_relative_path in Info.plist Assets.car Settings.bundle/Root.plist; do
+            unzip -l "$ipa_path" | grep -Fq "Payload/$app_name.app/$required_relative_path" || {
+              echo "Required IPA resource is missing: $required_relative_path" >&2
+              exit 1
+            }
+          done
+
+          (
+            cd build
+            sha256sum "$(basename "$ipa_path")" > SHA256SUMS.txt
+          )
+          test -s build/SHA256SUMS.txt
+          cat build/SHA256SUMS.txt
+          echo "ipa_path=$ipa_path" >> "$GITHUB_OUTPUT"
+
+      - name: Upload IPA and SHA256 checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.inspect.outputs.app_name }}-unsigned-ipa
+          path: |
+            build/*-unsigned.ipa
+            build/SHA256SUMS.txt
+            build/IPA-CONTENTS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Unmount the Xcode guest workspace
+        if: always() && steps.xcode.outputs.cleanup != ''
+        env:
+          CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+        run: bash "$CLEANUP"
