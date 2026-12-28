@@ -656,11 +656,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             handleURL(url: link)
         }
         .onDrop(of: [.url], isTargeted: nil, perform: handleDroppedURLProviders)
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
-            if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
-                installFromUrl(urlStr: installUrl.absoluteString)
-            }
-        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification),
+            perform: handleInstallAppNotification
+        )
         .modifier(OrientationLockModifier(
             showSettingsCover: showSettingsCover,
             showInstallerCover: showInstallerCover,
@@ -2416,6 +2415,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         return true
+    }
+
+    private func handleInstallAppNotification(_ notification: Notification) {
+        guard let payload = notification.object as? [String: Any],
+              let installURL = payload["url"] as? URL else {
+            return
+        }
+
+        installFromUrl(urlStr: installURL.absoluteString)
     }
 
     func promptForGeneratedIconStyle() async -> GeneratedIconStyle? {
