@@ -18,6 +18,10 @@ private extension View {
             .shadow(color: .black.opacity(0.08), radius: 16, y: 4)
             .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
     }
+
+    func eraseForXcode27() -> AnyView {
+        AnyView(self)
+    }
 }
 
 class SearchContext: ObservableObject {
@@ -663,6 +667,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .fullScreenCover(isPresented: $safariViewOpened) {
             SafariView(url: $safariViewURL)
         }
+        .eraseForXcode27()
         .sheet(isPresented: $helpPresent) {
             LCHelpView(isPresent: $helpPresent)
         }
