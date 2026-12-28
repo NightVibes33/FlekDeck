@@ -10,6 +10,26 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct RunWhenMultitaskAlertModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let confirm: () -> Void
+    let cancel: () -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "lc.webView.runApp".loc,
+            isPresented: $isPresented
+        ) {
+            Button(role: .destructive, action: confirm) {
+                Text("lc.common.continue".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel, action: cancel)
+        } message: {
+            Text("lc.appBanner.confirmRunWhenMultitasking".loc)
+        }
+    }
+}
+
 private struct GeneratedIconStyleAlertModifier: ViewModifier {
     @Binding var isPresented: Bool
     let select: (GeneratedIconStyle?) -> Void
@@ -671,18 +691,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } message: {
             Text("lc.appList.installReplaceTip".loc)
         }
-        .alert("lc.webView.runApp".loc, isPresented: $runWhenMultitaskAlert.show) {
-            Button(role: .destructive) {
-                runWhenMultitaskAlert.close(result: true)
-            } label: {
-                Text("lc.common.continue".loc)
-            }
-            Button("lc.common.cancel".loc, role: .cancel) {
-                runWhenMultitaskAlert.close(result: false)
-            }
-        } message: {
-            Text("lc.appBanner.confirmRunWhenMultitasking".loc)
-        }
+        .modifier(RunWhenMultitaskAlertModifier(
+            isPresented: $runWhenMultitaskAlert.show,
+            confirm: confirmRunWhenMultitask,
+            cancel: cancelRunWhenMultitask
+        ))
         .modifier(GeneratedIconStyleAlertModifier(
             isPresented: $generatedIconStyleSelector.show,
             select: selectGeneratedIconStyle
@@ -809,6 +822,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         try await installIpaFile(fileURL, item: item)
+    }
+
+    private func confirmRunWhenMultitask() {
+        runWhenMultitaskAlert.close(result: true)
+    }
+
+    private func cancelRunWhenMultitask() {
+        runWhenMultitaskAlert.close(result: false)
     }
 
     private func selectGeneratedIconStyle(_ style: GeneratedIconStyle?) {
