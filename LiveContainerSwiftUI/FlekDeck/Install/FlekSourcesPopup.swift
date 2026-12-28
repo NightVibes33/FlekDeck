@@ -51,7 +51,7 @@ struct FlekSourcesPopup: View {
             .alert("lc.common.error".loc, isPresented: $showError) {
                 Button("lc.common.ok".loc) {}
             } message: { Text(errorMessage) }
-            .alert("lc.appBanner.confirmUninstallTitle".loc, isPresented: Binding(
+            .alert(String(localized: "Remove Source"), isPresented: Binding(
                 get: { pendingDelete != nil },
                 set: { if !$0 { pendingDelete = nil } })) {
                 Button("lc.common.delete".loc, role: .destructive) {
@@ -73,16 +73,20 @@ struct FlekSourcesPopup: View {
             HStack(spacing: 16) {
                 Image(systemName: "link").font(.system(size: 22)).foregroundStyle(Color(white: 0.45))
                 TextField("", text: $newRepoURL)
+                    .accessibilityLabel(Text("Source URL"))
                     .font(.system(size: 14))
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
+                    .submitLabel(.go)
+                    .onSubmit { Task { await addRepository() } }
                     .overlay(alignment: .leading) {
                         if newRepoURL.isEmpty {
                             Text(verbatim: "https://fleksign.com/repo")
                                 .font(.system(size: 14))
                                 .foregroundColor(.gray)
                                 .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
                     }
                 if isAdding {
@@ -92,7 +96,8 @@ struct FlekSourcesPopup: View {
                         Image(systemName: "plus.circle.fill").font(.system(size: 28)).foregroundStyle(Self.flekBlue)
                     }
                     .buttonStyle(.plain)
-                    .disabled(newRepoURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .accessibilityLabel(Text("lc.flek.addSource".loc))
+                    .disabled(newRepoURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
@@ -114,7 +119,7 @@ struct FlekSourcesPopup: View {
     }
 
     private func sourceRow(_ repo: AppRepository) -> some View {
-        let isDefault = FlekInstallerView.isFlekstore(repo)
+        let isDefault = repo.sourceURL == "Default app catalog"
         return HStack(spacing: 8) {
             if editing && !isDefault {
                 Button { pendingDelete = repo } label: {
@@ -124,6 +129,7 @@ struct FlekSourcesPopup: View {
                         .foregroundStyle(.white, .red)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text("Remove \(repo.name)"))
             }
             FlekRemoteIcon(url: repo.iconUrl, size: 44, corner: 10)
             VStack(alignment: .leading, spacing: 6) {
@@ -154,7 +160,9 @@ struct FlekSourcesPopup: View {
     }
 
     private func delete(_ repo: AppRepository) {
+        guard repo.sourceURL != "Default app catalog" else { return }
         repos.removeAll { $0.id == repo.id }
+        if !repos.contains(where: { $0.isSelected }), !repos.isEmpty { repos[0].isSelected = true }
         save()
     }
 
@@ -164,31 +172,28 @@ struct FlekSourcesPopup: View {
         }
     }
 
-    private func addRepository() async {
+    @MainActor private func addRepository() async {
         let trimmed = newRepoURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed) else {
-            await showErr("lc.appList.urlInvalidError".loc); return
+        guard !isAdding else { return }
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+              ["https", "http"].contains(scheme), url.host?.isEmpty == false else {
+            showErr("lc.appList.urlInvalidError".loc); return
         }
-        await MainActor.run { isAdding = true }
-        defer { Task { @MainActor in isAdding = false } }
+        let key = AppRepository.sourceKey(trimmed)
+        func alreadyAdded() -> Bool { repos.contains { AppRepository.sourceKey($0.sourceURL) == key } }
+        guard !alreadyAdded() else { showErr(String(localized: "Source already added")); return }
+        let originalDraft = newRepoURL
+        isAdding = true
+        defer { isAdding = false }
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                await showErr("lc.flek.invalidSource".loc); return
-            }
-            let name = (json["name"] as? String) ?? url.host ?? trimmed
-            var iconUrl = (json["iconURL"] as? String) ?? ""
-            if iconUrl.isEmpty, let meta = json["META"] as? [String: Any] {
-                iconUrl = (meta["repoIcon"] as? String) ?? ""
-            }
-            let repo = AppRepository(name: name, iconUrl: iconUrl, sourceURL: trimmed, isSelected: false)
-            await MainActor.run {
-                repos.append(repo)
-                save()
-                newRepoURL = ""
-            }
+            let repo = try await AppRepository.readManifest(at: url)
+            guard !Task.isCancelled else { return }
+            guard !alreadyAdded() else { showErr(String(localized: "Source already added")); return }
+            repos.append(repo)
+            save()
+            if newRepoURL == originalDraft { newRepoURL = "" }
         } catch {
-            await showErr(error.localizedDescription)
+            if !Task.isCancelled { showErr(error.localizedDescription) }
         }
     }
 

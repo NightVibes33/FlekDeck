@@ -25,12 +25,12 @@ struct FlekAppCard<Icon: View>: View {
     var onDelete: (() -> Void)? = nil
     @ViewBuilder var icon: () -> Icon
 
-    @State private var wigglePhase = false
-    /// Random delay so each card wiggles at a different phase, like real iOS.
-    @State private var wiggleDelay: Double = 0
+    /// Stable phase so neighboring cards do not wobble in lockstep.
+    @State private var phaseOffset = Double.random(in: 0..<(2 * .pi))
     @AppStorage(FlekDeckKeys.cardStyleGlass, store: LCUtils.appGroupUserDefault) private var cardStyleGlass: Bool = true
     @AppStorage(FlekDeckKeys.showAppCardBackgrounds, store: LCUtils.appGroupUserDefault) private var showCardBackgrounds = true
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var scale: CGFloat { cardHeight / FlekTheme.cardHeight }
 
@@ -40,12 +40,15 @@ struct FlekAppCard<Icon: View>: View {
         return false
     }
 
-    /// Current wobble rotation angle.
-    private var wiggleAngle: Double {
-        isEditing ? (wigglePhase ? 0.75 : -0.75) : 0
+    var body: some View {
+        let moves = isEditing && !reduceMotion
+        return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !moves)) { frame in
+            let cycle = frame.date.timeIntervalSinceReferenceDate * (2 * Double.pi / 0.2)
+            tile(wiggleAngle: moves ? 0.75 * sin(cycle + phaseOffset) : 0)
+        }
     }
 
-    var body: some View {
+    private func tile(wiggleAngle: Double) -> some View {
         VStack(spacing: FlekTheme.cardInnerSpacing * scale) {
             ZStack(alignment: .topTrailing) {
                 icon()
@@ -105,25 +108,7 @@ struct FlekAppCard<Icon: View>: View {
         }
         // Thin material mode: wobble the whole card including background
         .rotationEffect(.degrees(!isGlassMode ? wiggleAngle : 0))
-        .animation(isEditing
-                   ? .easeInOut(duration: 0.1).repeatForever(autoreverses: true).delay(wiggleDelay)
-                   : .default,
-                   value: wigglePhase)
-        .onChange(of: isEditing) { editing in
-            wigglePhase = editing
-        }
-        .onChange(of: isGlassMode) { _ in
-            // Restart the wobble so the newly-active rotation effect
-            // picks up the repeating animation.
-            if isEditing {
-                wigglePhase = false
-                DispatchQueue.main.async { wigglePhase = true }
-            }
-        }
-        .onAppear {
-            wiggleDelay = Double.random(in: 0...0.24)
-            if isEditing { wigglePhase = true }
-        }
+
     }
 }
 

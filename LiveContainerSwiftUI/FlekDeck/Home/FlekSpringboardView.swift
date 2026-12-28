@@ -26,6 +26,7 @@ struct FlekSpringboardView<Menu: View>: View {
     @ViewBuilder var contextMenu: (FlekHomeItem) -> Menu
 
     @State private var currentPage = 0
+    @State private var dragStartPages: [[FlekHomeItem]] = []
     @State private var draggedItem: FlekHomeItem?
     @State private var edgeScrollTimer: Timer?
     /// Page-based item model used during edit mode. Each sub-array
@@ -347,14 +348,33 @@ struct FlekSpringboardView<Menu: View>: View {
                         dropView: { cardDropPlaceholder(cardHeight: cardHeight) },
                         itemProvider: { item.getItemProvider() },
                         isBeingDragged: draggedItem?.id == item.id,
-                        onDragWillBegin: { draggedItem = item },
+                        onDragWillBegin: {
+                            dragStartPages = editPages
+                            draggedItem = item
+                        },
                         onDragWillEnd: {
                             draggedItem = nil
                             cancelEdgeTimer()
+                            let changed = dragStartPages.map { $0.map(\.id) } != editPages.map { $0.map(\.id) }
+                            dragStartPages = []
+                            guard changed else { return }
                             // Save page sizes and sync back to flat array
                             savePageSizes(from: editPages)
                             items = editPages.flatMap { $0 }
                             onDropCompleted()
+                        },
+                        onDragCancelled: {
+                            cancelEdgeTimer()
+                            let startIDs = Set(dragStartPages.flatMap { $0 }.filter { !$0.isPlaceholder }.map(\.id))
+                            let liveIDs = Set(items.filter { !$0.isPlaceholder }.map(\.id))
+                            if liveIDs == startIDs {
+                                editPages = dragStartPages
+                            } else {
+                                // Preserve externally added or removed apps while rolling back.
+                                editPages = paginatedItems(perPage: max(1, dragStartPages.map(\.count).max() ?? 1))
+                            }
+                            dragStartPages = []
+                            draggedItem = nil
                         }
                     )
                 }

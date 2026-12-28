@@ -36,22 +36,18 @@ struct LCSpringboardRepresentable: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ vc: LCSpringboardViewController, context: Context) {
+        vc.loadViewIfNeeded()
         // Always store the latest items so viewWillAppear can catch up
         // after being hidden behind a fullScreenCover.
         vc.pendingItems = items
 
-        // Only call updateItems when the SET of items changes
-        // (app added/removed), not when order changes (reorder).
-        // Compare as sets so reorder doesn't trigger re-pagination.
+        // Order-only changes (sorts and a reorder from List) are real changes.
+        // UIKit updates flatItems before publishing its own drag back to SwiftUI.
         var repaginated = false
-        if !vc.dragManager.isDragging {
-            let currentSet = Set(vc.flatItems.map(\.id))
-            let newSet = Set(items.map(\.id))
-            if currentSet != newSet {
-                vc.updateItems(items)
-                vc.pendingItems = nil
-                repaginated = true
-            }
+        if !vc.dragManager.isDragging, vc.flatItems.map(\.id) != items.map(\.id) {
+            vc.updateItems(items)
+            vc.pendingItems = nil
+            repaginated = true
         }
 
         // A tile can change without the set of tiles changing: an app converted
@@ -61,6 +57,9 @@ struct LCSpringboardRepresentable: UIViewControllerRepresentable {
         // read its icon at a bad moment stays blank.
         let signature = items.map(\.displaySignature).joined(separator: "\u{1}")
         if vc.displaySignature != signature {
+            if !repaginated && !vc.dragManager.isDragging {
+                vc.replaceItemsKeepingLayout(items)
+            }
             // Recorded as drawn only once it has been: behind a cover there are
             // no cells to reach, and `viewWillAppear` picks it up instead.
             if repaginated || vc.refreshVisibleItems() {

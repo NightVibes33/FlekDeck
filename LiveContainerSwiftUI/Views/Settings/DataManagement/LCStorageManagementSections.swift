@@ -102,7 +102,10 @@ struct LCStorageSummarySection: View {
                     }
                 }
 
-                if let breakdown {
+                if let breakdown, hasConsistentTotals(breakdown) {
+                    if hasUnmeasuredBundle(breakdown) {
+                        Text("lc.storage.measuredSubtotal".loc).font(.caption)
+                    }
                     Text(formatStorageSize(breakdown.totalSize))
                         .font(.title2)
                         .fontWeight(.semibold)
@@ -117,7 +120,17 @@ struct LCStorageSummarySection: View {
                 if let breakdown {
                     let displayItems = self.displayItems
 
-                    if !displayItems.isEmpty {
+                    if !hasConsistentTotals(breakdown) {
+                        Text("lc.storage.inconsistentTotals".loc)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if hasUnmeasuredBundle(breakdown) {
+                        Text("lc.storage.partialMeasurement".loc)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if hasConsistentTotals(breakdown) && !displayItems.isEmpty {
                         LCStorageSummaryBarView(items: displayItems)
                             .padding(.top, 2)
                     }
@@ -133,6 +146,25 @@ struct LCStorageSummarySection: View {
                 }
             }
             .padding(.vertical, 2)
+        }
+    }
+
+    private func hasConsistentTotals(_ snapshot: LCStorageBreakdown) -> Bool {
+        var sum: Int64 = 0
+        for value in [snapshot.appBundleSize, snapshot.containersSize,
+                      snapshot.temporaryFilesSize, snapshot.appGroupSize,
+                      snapshot.tweaksSize, snapshot.otherSize] {
+            guard value >= 0 else { return false }
+            let result = sum.addingReportingOverflow(value)
+            guard !result.overflow else { return false }
+            sum = result.partialValue
+        }
+        return snapshot.totalSize == sum
+    }
+
+    private func hasUnmeasuredBundle(_ snapshot: LCStorageBreakdown) -> Bool {
+        snapshot.appItems.contains {
+            $0.bundleSize == nil && !($0.appModel.appInfo is BuiltInSideStoreAppInfo)
         }
     }
 
@@ -224,6 +256,36 @@ struct LCStorageSummarySection: View {
     }
 }
 
+// The scanner constructs fresh UUIDs on every pass. Identify presentation rows
+// by their catalog identity instead, so an open disclosure is not replaced.
+private struct StorageRowID: Hashable {
+    let fields: [String]
+    let occurrence: Int
+}
+
+private struct StableStorageRow<Value>: Identifiable {
+    let id: StorageRowID
+    let value: Value
+}
+
+private func stableStorageRows<Value>(_ values: [Value], key: (Value) -> [String]) -> [StableStorageRow<Value>] {
+    var counts: [[String]: Int] = [:]
+    return values.map { value in
+        let fields = key(value)
+        let ordinal = counts[fields, default: 0]
+        counts[fields] = ordinal + 1
+        return StableStorageRow(id: StorageRowID(fields: fields, occurrence: ordinal), value: value)
+    }
+}
+
+private func storageAppFields(_ item: LCAppStorageItem) -> [String] {
+    let info = item.appModel.appInfo
+    let path = info.relativeBundlePath ?? ""
+    let bundle = info.bundleIdentifier() ?? ""
+    return [info.isShared ? "shared" : "local", path, bundle,
+            path.isEmpty && bundle.isEmpty ? item.appModel.displayName : ""]
+}
+
 struct LCInstalledAppsSection: View {
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
     let breakdown: LCStorageBreakdown?
@@ -241,11 +303,18 @@ struct LCInstalledAppsSection: View {
                 Text("lc.storage.noAppStorageData".loc)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(breakdown.appItems, id: \.id) { appItem in
-                    appRow(appItem)
+                ForEach(stableStorageRows(breakdown.appItems.sorted(by: storageAppPrecedes), key: storageAppFields)) { row in
+                    appRow(row.value)
                 }
             }
         }
+    }
+
+    private func storageAppPrecedes(_ lhs: LCAppStorageItem, _ rhs: LCAppStorageItem) -> Bool {
+        if lhs.totalSize != rhs.totalSize { return lhs.totalSize > rhs.totalSize }
+        let nameOrder = lhs.appModel.displayName.localizedCaseInsensitiveCompare(rhs.appModel.displayName)
+        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+        return storageAppFields(lhs).lexicographicallyPrecedes(storageAppFields(rhs))
     }
 
     private func appRow(_ appItem: LCAppStorageItem) -> some View {
@@ -272,7 +341,8 @@ struct LCInstalledAppsSection: View {
 
                 Spacer()
 
-                Text(formatStorageSize(appItem.totalSize))
+                Text(appItem.bundleSize == nil && !(appItem.appModel.appInfo is BuiltInSideStoreAppInfo)
+                     ? "lc.storage.partialMeasurement".loc : formatStorageSize(appItem.totalSize))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .layoutPriority(1)
@@ -358,8 +428,8 @@ private struct LCAppStorageDetailView: View {
 
             if !appItem.containerDetails.isEmpty {
                 Section("lc.storage.containers".loc) {
-                    ForEach(appItem.containerDetails, id: \.id) { container in
-                        appContainerRow(container)
+                    ForEach(stableStorageRows(appItem.containerDetails) { [$0.isExternalContainer ? "external" : "local", $0.name] }) { row in
+                        appContainerRow(row.value)
                     }
                 }
             }

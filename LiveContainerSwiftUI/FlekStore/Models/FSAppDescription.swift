@@ -16,8 +16,8 @@
 import SwiftUI
 
 /// One rendered piece of a description — a paragraph, a heading, or a list item.
-struct FSDescriptionBlock: Identifiable {
-    enum Kind: Equatable {
+struct FSDescriptionBlock: Identifiable, Sendable {
+    enum Kind: Equatable, Sendable {
         case paragraph
         case heading
         /// The bullet or number shown in the gutter.
@@ -27,6 +27,7 @@ struct FSDescriptionBlock: Identifiable {
     let id: Int
     let kind: Kind
     let text: AttributedString
+    var listDepth: Int = 0
 }
 
 enum FSDescriptionParser {
@@ -37,6 +38,14 @@ enum FSDescriptionParser {
     static func blocks(from source: String, baseSize: CGFloat = baseSize) -> [FSDescriptionBlock] {
         guard hasMarkup(source) else { return plainBlocks(source, baseSize: baseSize) }
         return parse(source, baseSize: baseSize)
+    }
+
+    // Serial actor keeps multiple rich pages from blocking UI or flooding workers.
+    actor Worker {
+        static let shared = Worker()
+        func render(_ text: String) -> [FSDescriptionBlock] {
+            FSDescriptionParser.blocks(from: text)
+        }
     }
 
     private static func hasMarkup(_ string: String) -> Bool {
@@ -79,10 +88,21 @@ enum FSDescriptionParser {
         // (ordered, next number) per nesting level.
         var lists: [(ordered: Bool, counter: Int)] = []
 
+        var items: [(level: Int, marker: String, emitted: Bool)] = []
+        var cellCount = 0
+
         func flush() {
             let trimmed = trimTrailingWhitespace(current)
             if !trimmed.characters.isEmpty {
-                blocks.append(FSDescriptionBlock(id: nextID, kind: kind, text: trimmed))
+                if var item = items.last {
+                    blocks.append(FSDescriptionBlock(id: nextID,
+                        kind: .listItem(marker: item.emitted ? "" : item.marker),
+                        text: trimmed, listDepth: max(0, item.level - 1)))
+                    item.emitted = true
+                    items[items.count - 1] = item
+                } else {
+                    blocks.append(FSDescriptionBlock(id: nextID, kind: kind, text: trimmed))
+                }
                 nextID += 1
             }
             current = AttributedString()
@@ -134,18 +154,27 @@ enum FSDescriptionParser {
                 appendLineBreak()
             case "ul", "ol":
                 flush()
-                lists.append((ordered: name == "ol", counter: 1))
+                let start = attribute("start", in: attributes).flatMap { Int($0) } ?? 1
+                lists.append((ordered: name == "ol", counter: start))
             case "li":
                 flush()
-                if var list = lists.last {
-                    kind = .listItem(marker: list.ordered ? "\(list.counter)." : "•")
-                    list.counter += 1
+                // Editors may omit </li> before the next sibling.
+                items.removeAll { $0.level >= lists.count }
+                var marker = "•"
+                if var list = lists.last, list.ordered {
+                    let number = attribute("value", in: attributes).flatMap { Int($0) } ?? list.counter
+                    marker = "\(number)."
+                    list.counter = number == Int.max ? number : number + 1
                     lists[lists.count - 1] = list
-                } else {
-                    // <li> outside a list happens; treat it as a bullet anyway.
-                    kind = .listItem(marker: "•")
                 }
-            case "div", "p", "tr", "h1", "h2", "h3", "h4", "h5", "h6":
+                items.append((lists.count, marker, false))
+            case "tr":
+                flush()
+                cellCount = 0
+            case "td", "th":
+                if cellCount > 0 { append(" | ") }
+                cellCount += 1
+            case "div", "p", "h1", "h2", "h3", "h4", "h5", "h6":
                 flush()
                 if name.count == 2 && name.hasPrefix("h") { kind = .heading }
             default:
@@ -160,8 +189,12 @@ enum FSDescriptionParser {
             case "a": if !links.isEmpty { links.removeLast() }
             case "ul", "ol":
                 flush()
+                items.removeAll { $0.level >= lists.count }
                 if !lists.isEmpty { lists.removeLast() }
-            case "li", "div", "p", "tr", "h1", "h2", "h3", "h4", "h5", "h6":
+            case "li":
+                flush()
+                if items.last?.level == lists.count { items.removeLast() }
+            case "div", "p", "tr", "h1", "h2", "h3", "h4", "h5", "h6":
                 flush()
             default:
                 break
@@ -196,15 +229,24 @@ enum FSDescriptionParser {
     /// into tappable links — a `javascript:`, `data:` or app-scheme href in a
     /// description must not become something the reader can fire off by tapping
     /// what looks like ordinary text.
+    private static let attributePattern = try! NSRegularExpression(
+        pattern: #"([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?"#)
+
+    private static func attribute(_ name: String, in source: String) -> String? {
+        let ns = source as NSString
+        for match in attributePattern.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
+            guard ns.substring(with: match.range(at: 1)).caseInsensitiveCompare(name) == .orderedSame else { continue }
+            for i in 2...4 where match.range(at: i).location != NSNotFound {
+                return ns.substring(with: match.range(at: i))
+            }
+            return nil
+        }
+        return nil
+    }
+
     private static func linkURL(from attributes: String) -> URL? {
-        let pattern = "href\\s*=\\s*[\"']([^\"']*)[\"']"
-        guard let range = attributes.range(of: pattern, options: [.regularExpression, .caseInsensitive])
-        else { return nil }
-        var href = String(attributes[range])
-        guard let valueRange = href.range(of: "[\"']([^\"']*)[\"']$", options: .regularExpression)
-        else { return nil }
-        href = String(href[valueRange]).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-        href = decodeEntities(href).trimmingCharacters(in: .whitespaces)
+        guard let raw = attribute("href", in: attributes) else { return nil }
+        var href = decodeEntities(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !href.isEmpty else { return nil }
 
         // Plenty of these are written bare, e.g. href="iosgods.com", so a
@@ -227,48 +269,30 @@ enum FSDescriptionParser {
         return url
     }
 
-    private static func decodeEntities(_ string: String) -> String {
-        guard string.contains("&") else { return string }
-        var out = string
-        let entities = ["&nbsp;": "\u{00A0}", "&amp;": "&", "&lt;": "<", "&gt;": ">",
-                        "&quot;": "\"", "&apos;": "'", "&hellip;": "…",
-                        "&mdash;": "—", "&ndash;": "–", "&bull;": "•"]
-        for (entity, character) in entities {
-            out = out.replacingOccurrences(of: entity, with: character, options: .caseInsensitive)
+    private static let entityPattern = try! NSRegularExpression(
+        pattern: #"&([A-Za-z]+|#[xX][0-9A-Fa-f]{1,6}|#[0-9]{1,7});"#)
+
+    private static func decodeEntities(_ source: String) -> String {
+        guard source.contains("&") else { return source }
+        let named = ["nbsp": "\u{00A0}", "amp": "&", "lt": "<", "gt": ">",
+                     "quot": "\"", "apos": "'", "hellip": "…", "mdash": "—",
+                     "ndash": "–", "bull": "•"]
+        let ns = source as NSString
+        let result = NSMutableString(string: source)
+        // Match the original once. Replacement text never becomes another entity.
+        for match in entityPattern.matches(in: source, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let token = ns.substring(with: match.range(at: 1)).lowercased()
+            var replacement = named[token]
+            if token.first == "#" {
+                let hex = token.hasPrefix("#x")
+                if let value = UInt32(token.dropFirst(hex ? 2 : 1), radix: hex ? 16 : 10),
+                   value >= 0x20, let scalar = Unicode.Scalar(value) {
+                    replacement = String(scalar)
+                }
+            }
+            if let replacement { result.replaceCharacters(in: match.range, with: replacement) }
         }
-        return decodeNumericEntities(out)
-    }
-
-    /// `&#8226;` / `&#x2022;` → the character itself.
-    ///
-    /// Editors emit these for anything outside the handful of named entities
-    /// above — bullets and dashes especially — and without this they reach the
-    /// reader as literal `&#8226;`.
-    private static let numericEntityPattern = try! NSRegularExpression(
-        pattern: "&#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7});")
-
-    private static func decodeNumericEntities(_ string: String) -> String {
-        guard string.contains("&#") else { return string }
-        let ns = string as NSString
-        let matches = numericEntityPattern.matches(
-            in: string, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return string }
-
-        let out = NSMutableString(string: string)
-        // Back to front, so each replacement leaves the earlier ranges valid.
-        for match in matches.reversed() {
-            let token = ns.substring(with: match.range(at: 1))
-            let value: UInt32? = (token.first == "x" || token.first == "X")
-                ? UInt32(token.dropFirst(), radix: 16)
-                : UInt32(token)
-            guard let value, let scalar = Unicode.Scalar(value) else { continue }
-            // Leave control characters alone rather than injecting them into
-            // the middle of a paragraph; tab and newline are already handled as
-            // whitespace by the caller.
-            if value < 0x20 { continue }
-            out.replaceCharacters(in: match.range, with: String(Character(scalar)))
-        }
-        return out as String
+        return result as String
     }
 
     private static func trimTrailingWhitespace(_ text: AttributedString) -> AttributedString {

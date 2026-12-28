@@ -9,7 +9,7 @@ import SwiftUI
 import Kingfisher
 
 struct FlekstoreAppsListView: View {
-    @StateObject private var viewModel = FlekstoreAppsListViewModel()
+    @StateObject private var viewModel = FlekCatalogListModel()
     @Binding var selectedTab: LCTabIdentifier
 
     @State private var showRepositorySheet = false
@@ -67,18 +67,19 @@ struct FlekstoreAppsListView: View {
                     if viewModel.apps.isEmpty && viewModel.isLoading {
                         ProgressView("Loading apps…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if let error = viewModel.errorMessage {
+                    } else if let error = viewModel.errorMessage, viewModel.apps.isEmpty {
                         VStack(spacing: 12) {
                             Text(error)
                                 .foregroundColor(.red)
 
                             Button("Retry") {
-                                Task { await viewModel.resetAndFetchApps() }
+                                Task { await viewModel.fetchApps() }
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         List {
+                            if viewModel.visibleApps.isEmpty { Text("No apps in this source").foregroundStyle(.secondary) }
                             ForEach(viewModel.visibleApps) { app in
                                 AppRow(
                                     app: app,
@@ -86,12 +87,16 @@ struct FlekstoreAppsListView: View {
                                     isCustomRepository: viewModel.repository != .flekstore
                                 )
                                 .onAppear {
-                                    if app == viewModel.apps.last {
+                                    if app == viewModel.apps.last && viewModel.errorMessage == nil {
                                         Task { await viewModel.fetchApps() }
                                     }
                                 }
                             }
 
+                            if let error = viewModel.errorMessage {
+                                Text(error)
+                                Button("lc.flek.retry".loc) { Task { await viewModel.fetchApps() } }
+                            }
                             if viewModel.isLoading {
                                 HStack {
                                     Spacer()
@@ -101,9 +106,7 @@ struct FlekstoreAppsListView: View {
                             }
                         }
                         .listStyle(.plain)
-                        .refreshable {
-                            Task { await viewModel.resetAndFetchApps() }
-                        }
+                        .refreshable { await viewModel.refreshCurrentRepository() }
                     }
                 }
             }
@@ -179,22 +182,20 @@ struct FlekstoreAppsListView: View {
                 if let repo = await loadRepos() {
                     switchRepository(repo)
                 } else {
-                    await viewModel.fetchApps()
+                    viewModel.clearCatalogue()
                 }
             }
         }
+        .onChange(of: repos.isEmpty) { if $0 { viewModel.clearCatalogue() } }
     }
 
     // MARK: - Repos
 
     private func selectRepository(_ repo: AppRepository) {
-        let updated = repos.map {
-            AppRepository(
-                name: $0.name,
-                iconUrl: $0.iconUrl,
-                sourceURL: $0.sourceURL,
-                isSelected: $0.sourceURL == repo.sourceURL
-            )
+        let updated = repos.map { previous in
+            var entry = previous
+            entry.isSelected = previous.sourceURL == repo.sourceURL
+            return entry
         }
         repos = updated
         saveRepos(updated)
@@ -221,7 +222,7 @@ struct FlekstoreAppsListView: View {
             await MainActor.run {
                 self.repos = savedRepos
             }
-            return savedRepos.first(where: { $0.isSelected })
+            return savedRepos.first(where: { $0.isSelected }) ?? savedRepos.first
         }
         return nil
     }

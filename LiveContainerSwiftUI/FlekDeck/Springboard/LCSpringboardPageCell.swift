@@ -56,7 +56,7 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     private static let phoneSideMargin: CGFloat = 28
     /// Strip left clear at the foot of a phone page for the page dots, which
     /// the springboard draws along the bottom of its own view.
-    private static let phoneBottomReserve: CGFloat = 30
+    private static let phoneBottomReserve: CGFloat = 44
 
     /// Narrowest window that gets the iPad grid. Below it — Slide Over, a small
     /// Stage Manager window — the phone's three columns suit the width better.
@@ -90,7 +90,7 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     private static let padMaxSpacing: CGFloat = 20
     /// Room kept below the last row for the page dots, which sit at the bottom
     /// of the springboard view.
-    private static let padBottomReserve: CGFloat = 34
+    private static let padBottomReserve: CGFloat = 44
 
     /// Padding `LCAppListView` puts above the springboard, measured from the
     /// safe area: the design's 108pt down from the top of the screen, less the
@@ -122,7 +122,10 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     }
 
     private static func padGrid(forPageSize size: CGSize) -> (columns: Int, rows: Int) {
-        size.width > size.height ? padLandscapeGrid : padPortraitGrid
+        let preferred = size.width > size.height ? padLandscapeGrid : padPortraitGrid
+        let fit = Int(floor((max(0, size.width - 8) + padMinSpacing)
+                            / (padCellWidthRange.lowerBound + padMinSpacing)))
+        return (max(1, min(preferred.columns, fit)), preferred.rows)
     }
 
     static func columns(forPageSize size: CGSize) -> Int {
@@ -355,35 +358,8 @@ final class LCSpringboardPageCell: UICollectionViewCell {
             return
         }
 
-        // Delete animation: shrink icon to ~0, then batch-delete so
-        // remaining icons shift smoothly. Only the icon is scaled —
-        // applying a transform to the full contentView causes liquid
-        // glass visual artefacts.
-        if newItems.count == items.count - 1 {
-            let oldIDs = Set(items.map(\.id))
-            let newIDs = Set(newItems.map(\.id))
-            let removed = oldIDs.subtracting(newIDs)
-            if removed.count == 1, let removedID = removed.first,
-               let index = items.firstIndex(where: { $0.id == removedID }),
-               let cell = collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? LCSpringboardIconCell {
-                UIView.animate(withDuration: 0.25, animations: {
-                    cell.iconImageView.transform = CGAffineTransform.identity.scaledBy(x: 0.0001, y: 0.0001)
-                    cell.nameLabel.alpha = 0
-                    cell.contentView.alpha = 0
-                }, completion: { _ in
-                    self.items = newItems
-                    self.collectionView.performBatchUpdates({
-                        self.collectionView.deleteItems(at: [IndexPath(item: index, section: 0)])
-                    }, completion: { _ in
-                        cell.iconImageView.transform = .identity
-                        cell.nameLabel.alpha = 1
-                        cell.contentView.alpha = 1
-                    })
-                })
-                return
-            }
-        }
-
+        // Commit data and presentation together. An old shrink-animation
+        // completion must not restore a page that has since been replaced.
         items = newItems
         collectionView.reloadData()
     }

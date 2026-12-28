@@ -26,6 +26,14 @@ struct FlekHomeListView<Menu: View>: View {
     @ViewBuilder var contextMenu: (FlekHomeItem) -> Menu
 
     @State private var draggedItem: FlekHomeItem?
+    @State private var dragStartOrder: [String] = []
+    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
+
+    private func tint(for item: FlekHomeItem) -> Color? {
+        guard dynamicColors, case .installed(let app) = item,
+              let tint = FlekHomeIconTint.color(for: app, dark: darkModeIcon) else { return nil }
+        return Color(uiColor: tint)
+    }
     /// Whether the drag layer is mounted. Set true a beat after entering edit
     /// mode (so the enter animation plays uncovered) and cleared a beat after
     /// exiting — the layer is hidden immediately via opacity, but stays mounted
@@ -110,6 +118,7 @@ struct FlekHomeListView<Menu: View>: View {
     private func listRow(for item: FlekHomeItem) -> some View {
         FlekAppRow(
             title: title(for: item),
+            iconTint: tint(for: item),
             subtitle: subtitle(for: item),
             isNew: newDot(for: item),
             isShared: sharedMark(for: item),
@@ -133,10 +142,25 @@ struct FlekHomeListView<Menu: View>: View {
                     preview: { editRow(for: item) },
                     dropView: { rowDropPlaceholder() },
                     itemProvider: { item.getItemProvider() },
-                    onDragWillBegin: { draggedItem = item },
+                    onDragWillBegin: {
+                        dragStartOrder = items.map(\.id)
+                        draggedItem = item
+                    },
                     onDragWillEnd: {
                         draggedItem = nil
-                        onDropCompleted()
+                        let changed = !dragStartOrder.isEmpty && dragStartOrder != items.map(\.id)
+                        dragStartOrder = []
+                        if changed { onDropCompleted() }
+                    },
+                    onDragCancelled: {
+                        let original = Dictionary(dragStartOrder.enumerated().map { ($0.element, $0.offset) },
+                                                  uniquingKeysWith: { first, _ in first })
+                        var surviving = items.filter { original[$0.id] != nil }
+                            .sorted { (original[$0.id] ?? 0) < (original[$1.id] ?? 0) }.makeIterator()
+                        let restored = items.map { original[$0.id] == nil ? $0 : (surviving.next() ?? $0) }
+                        if restored.map(\.id) != items.map(\.id) { items = restored }
+                        draggedItem = nil
+                        dragStartOrder = []
                     }
                 )
                 .onDrop(of: [UTType.text], delegate: ListReorderDelegate(
@@ -169,6 +193,7 @@ struct FlekHomeListView<Menu: View>: View {
     private func editRow(for item: FlekHomeItem) -> some View {
         FlekAppRow(
             title: title(for: item),
+            iconTint: tint(for: item),
             subtitle: subtitle(for: item),
             isNew: newDot(for: item),
             isShared: sharedMark(for: item),
@@ -245,6 +270,7 @@ enum FlekHomeListRow {
 struct FlekAppRow<Icon: View>: View {
     @AppStorage(FlekDeckKeys.showAppCardBackgrounds, store: LCUtils.appGroupUserDefault) private var showCardBackgrounds = true
     let title: String
+    var iconTint: Color? = nil
     var subtitle: String?
     var isNew: Bool = false
     var isShared: Bool = false
@@ -262,8 +288,11 @@ struct FlekAppRow<Icon: View>: View {
                         .font(.system(size: 22))
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, Color.red)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: NSLocalizedString("Remove", comment: "Home edit action") + ": " + title))
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
 
@@ -285,15 +314,15 @@ struct FlekAppRow<Icon: View>: View {
                             .foregroundStyle(.secondary)
                     }
                     Text(title)
-                        .font(.system(size: 17))
+                        .font(.body)
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(nil)
                 }
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 13, weight: .regular))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(nil)
                 }
             }
 
@@ -308,14 +337,15 @@ struct FlekAppRow<Icon: View>: View {
                 // Same indicator as the grid cell (app launches in single mode),
                 // sitting where the Run pill used to.
                 Image(systemName: "app.dashed")
-                    .font(.system(size: 13, weight: .regular))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
                     .transition(.opacity)
             }
         }
         .padding(.leading, 8)
         .padding(.trailing, 10)
-        .frame(height: 84)
+        .padding(.vertical, 6)
+        .frame(minHeight: 84)
         .background {
             // The same surface the grid cards fall back to, so a row and a card
             // are one material. `flekGlassCard` is deliberately not used here:
@@ -323,6 +353,7 @@ struct FlekAppRow<Icon: View>: View {
             // opting into that yet.
             if showCardBackgrounds {
                 FlekGlassBackground(cornerRadius: 20, tint: FlekHomeListRow.surfaceTint)
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).fill((iconTint ?? .clear).opacity(0.20)))
             }
         }
         .contentShape(Rectangle())
@@ -385,9 +416,9 @@ struct FlekInstallRow: View {
             FlekInstallIcon(state: state, size: 68, corner: 15)
             VStack(alignment: .leading, spacing: 4) {
                 Text(state.name ?? "lc.flek.installing".loc)
-                    .font(.system(size: 17))
+                    .font(.body)
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
+                    .lineLimit(nil)
                 // Progress is shown on the app icon itself (percentage while
                 // downloading, ring while installing), so the text column shows
                 // just the app name — no progress bar or status label.
@@ -396,7 +427,8 @@ struct FlekInstallRow: View {
         }
         .padding(.leading, 8)
         .padding(.trailing, 10)
-        .frame(height: 84)
+        .padding(.vertical, 6)
+        .frame(minHeight: 84)
         .background {
             // The same surface the grid cards fall back to, so a row and a card
             // are one material. `flekGlassCard` is deliberately not used here:

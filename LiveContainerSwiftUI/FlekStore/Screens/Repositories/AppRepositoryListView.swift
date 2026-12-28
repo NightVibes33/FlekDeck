@@ -59,22 +59,26 @@ struct AppRepositoryListView: View {
                                 .onTapGesture { select(at: index) }
                         }
                         .onDelete { indexSet in
-                            let deletable = indexSet.filter { repos[$0].name != "FlekSt0re Lib" }
+                            let deletable = indexSet.filter { repos.indices.contains($0) && repos[$0].sourceURL != "Default app catalog" }
                             repos.remove(atOffsets: IndexSet(deletable))
+                            if !repos.contains(where: { $0.isSelected }), !repos.isEmpty {
+                                repos[0].isSelected = true
+                                onSelect?(repos[0])
+                            }
                             saveRepos()
                         }
                         .onMove { indices, newOffset in
                             // Prevent moving FlekSt0re
-                            let movingIndices = indices.filter { repos[$0].name != "FlekSt0re Lib" }
+                            let movingIndices = indices.filter { repos.indices.contains($0) && repos[$0].sourceURL != "Default app catalog" }
                             guard !movingIndices.isEmpty else { return }
                             
                             // Compute safe newOffset (cannot move past FlekSt0re)
                             var safeOffset = newOffset
-                            if safeOffset <= repos.firstIndex(where: { $0.name == "FlekSt0re Lib" }) ?? -1 {
+                            if safeOffset <= repos.firstIndex(where: { $0.sourceURL == "Default app catalog" }) ?? -1 {
                                 safeOffset += movingIndices.count
                             }
                             
-                            repos.move(fromOffsets: IndexSet(movingIndices), toOffset: safeOffset)
+                            repos.move(fromOffsets: IndexSet(movingIndices), toOffset: min(max(0, safeOffset), repos.count))
                             saveRepos()
                         }
                     }
@@ -131,55 +135,28 @@ struct AppRepositoryListView: View {
     }
     // MARK: - Add repository
     private func addRepository() {
-        let trimmedURL = newRepoURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedURL.isEmpty, let url = URL(string: trimmedURL) else { return }
-        
+        guard !isLoading else { return }
+        let draft = newRepoURL
+        let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.host?.isEmpty == false else { showErrorOnMain("lc.appList.urlInvalidError".loc); return }
+        let key = AppRepository.sourceKey(raw)
+        guard !repos.contains(where: { AppRepository.sourceKey($0.sourceURL) == key }) else {
+            showErrorOnMain(String(localized: "Source already added")); return
+        }
         isLoading = true
-        
-        URLSession.shared.dataTask(with: url) { data, response, error in
-            defer { DispatchQueue.main.async { isLoading = false } }
-            
-            if let error = error {
-                showErrorOnMain("Failed to fetch repository: \(error.localizedDescription)")
-                return
-            }
-            
-            guard let data = data else {
-                showErrorOnMain("No data returned from repository.")
-                return
-            }
-            
+        Task { @MainActor in
+            defer { isLoading = false }
             do {
-                // `apps` alone is enough: a source is free to leave out both the
-                // name and the sourceURL, and its catalog still reads — the
-                // name then falls back to the URL's last path component.
-                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      json["sourceURL"] != nil || json["name"] != nil || json["apps"] != nil else {
-                    showErrorOnMain("Invalid repository format. Only AltStore-style repositories are supported.")
-                    return
+                let result = try await AppRepository.readManifest(at: url)
+                guard !repos.contains(where: { AppRepository.sourceKey($0.sourceURL) == key }) else {
+                    showErrorOnMain(String(localized: "Source already added")); return
                 }
-                
-                let name = json["name"] as? String ?? trimmedURL.components(separatedBy: "/").last ?? "New Repo"
-                let sourceURL = json["sourceURL"] as? String ?? trimmedURL
-                let iconUrl = json["iconURL"] as? String ?? (json["META"] as? [String: Any])?["repoIcon"] as? String ?? "https://via.placeholder.com/40"
-                
-                let newRepo = AppRepository(
-                    name: name,
-                    iconUrl: iconUrl,
-                    sourceURL: sourceURL,
-                    isSelected: false
-                )
-                
-                DispatchQueue.main.async {
-                    repos.append(newRepo)
-                    saveRepos()
-                    newRepoURL = ""
-                }
-                
-            } catch {
-                showErrorOnMain("Failed to parse repository JSON. Only AltStore-style repositories are supported.")
-            }
-        }.resume()
+                repos.append(result)
+                saveRepos()
+                if newRepoURL == draft { newRepoURL = "" }
+            } catch { showErrorOnMain(error.localizedDescription) }
+        }
     }
     
     private func showErrorOnMain(_ message: String) {
@@ -206,7 +183,7 @@ struct AppRepositoryListView: View {
     
     private func delete(at offsets: IndexSet) {
         // Filter out Flekstore
-        let filteredOffsets = offsets.filter { repos[$0].name != "FlekSt0re Lib" }
+        let filteredOffsets = offsets.filter { repos.indices.contains($0) && repos[$0].sourceURL != "Default app catalog" }
         repos.remove(atOffsets: IndexSet(filteredOffsets))
         saveRepos()
     }

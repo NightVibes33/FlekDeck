@@ -8,7 +8,9 @@
 //
 
 import SwiftUI
+import UIKit
 import PhotosUI
+import UniformTypeIdentifiers
 
 struct FlekPersonalizationView: View {
     @AppStorage("LCBetaBannerOverride", store: LCUtils.appGroupUserDefault) private var betaBannerOverride: Int = 0
@@ -29,6 +31,11 @@ struct FlekPersonalizationView: View {
     @State private var showCollection = false
     @State private var showPhotoPicker = false
 
+    @State private var importRequest = UUID()
+    @State private var importError: FlekWallpaperImportError?
+    @State private var pendingImportError: FlekWallpaperImportError?
+    @State private var pickerTransitionActive = false
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -40,9 +47,12 @@ struct FlekPersonalizationView: View {
                         currentPreview
                         VStack(spacing: 8) {
                             actionTile(title: "lc.flek.chooseFromCollection".loc, systemImage: "rectangle.grid.3x2.fill") {
+                                importRequest = UUID()
                                 showCollection = true
                             }
                             actionTile(title: "lc.flek.chooseFromPhotos".loc, systemImage: FlekSymbol.addPhoto) {
+                                importRequest = UUID()
+                                pickerTransitionActive = true
                                 showPhotoPicker = true
                             }
                         }
@@ -69,6 +79,9 @@ struct FlekPersonalizationView: View {
                     sectionHeader("lc.flek.appIcons".loc)
                     VStack(spacing: 0) {
                         Toggle("lc.settings.dynamicColors".loc, isOn: $dynamicColors)
+                            .onChange(of: dynamicColors) { _ in
+                                NotificationCenter.default.post(name: Notification.Name("FlekDeckDynamicColorsChanged"), object: nil)
+                            }
                             .padding(.horizontal, 16).padding(.vertical, 12)
                         if #available(iOS 18.0, *) {
                             Divider().padding(.leading, 16)
@@ -79,7 +92,7 @@ struct FlekPersonalizationView: View {
                         Toggle("lc.settings.FrameIcon".loc, isOn: $frameShortIcon)
                             .padding(.horizontal, 16).padding(.vertical, 12)
                         Divider().padding(.leading, 16)
-                        Toggle("Show App Card Backgrounds", isOn: $showAppCardBackgrounds)
+                        Toggle("Show App Card Backgrounds".loc, isOn: $showAppCardBackgrounds)
                             .padding(.horizontal, 16).padding(.vertical, 12)
                             .onChange(of: showAppCardBackgrounds) { _ in
                                 NotificationCenter.default.post(
@@ -108,11 +121,42 @@ struct FlekPersonalizationView: View {
         .sheet(isPresented: $showCollection) {
             FlekWallpaperCollectionView(selectedDescriptor: $wallpaperDescriptor, photoWallpaper: $wallpaperPhoto)
         }
-        .sheet(isPresented: $showPhotoPicker) {
-            FlekPhotoPicker { image in
-                if let name = FlekWallpaperStore.savePhoto(image) {
-                    wallpaperPhoto = name
-                }
+        .sheet(isPresented: $showPhotoPicker, onDismiss: {
+            pickerTransitionActive = false
+            if let error = pendingImportError {
+                pendingImportError = nil
+                importError = error
+            }
+        }) {
+            photoPicker(for: importRequest)
+        }
+        .alert(item: $importError) { error in
+            Alert(title: Text("Couldn’t change wallpaper"), message: Text(error.message),
+                  dismissButton: .default(Text("lc.common.ok".loc)))
+        }
+        .onAppear { normalizeLayout() }
+        .onChange(of: homeLayout) { _ in normalizeLayout() }
+    }
+
+    private func normalizeLayout() {
+        if FlekHomeLayout(rawValue: homeLayout) == nil { homeLayout = FlekHomeLayout.grid.rawValue }
+    }
+
+    private func photoPicker(for request: UUID) -> FlekPhotoPicker {
+        let startingPhoto = wallpaperPhoto
+        let startingWallpaper = wallpaperDescriptor
+        return FlekPhotoPicker(close: { showPhotoPicker = false }) { result in
+            guard importRequest == request, wallpaperPhoto == startingPhoto,
+                  wallpaperDescriptor == startingWallpaper else {
+                if case .success(let unused) = result { FlekWallpaperStore.retire(unused) }
+                return
+            }
+            switch result {
+            case .success(let name):
+                wallpaperPhoto = name
+                FlekWallpaperStore.retire(startingPhoto)
+            case .failure(let error):
+                if pickerTransitionActive { pendingImportError = error } else { importError = error }
             }
         }
     }
@@ -132,15 +176,8 @@ struct FlekPersonalizationView: View {
 
     private var currentPreview: some View {
         ZStack(alignment: .top) {
-            Group {
-                if !wallpaperPhoto.isEmpty,
-                   let img = FlekWallpaperStore.loadPhoto(named: wallpaperPhoto,
-                                                          maxPixel: FlekWallpaperImages.thumbnailMaxPixel) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else {
-                    FlekWallpaper.from(descriptor: wallpaperDescriptor).thumbnail()
-                }
-            }
+            FlekWallpaperSurface(wallpaper: .from(descriptor: wallpaperDescriptor),
+                                 photo: wallpaperPhoto, maxPixel: FlekWallpaperImages.thumbnailMaxPixel)
             .frame(width: 110, height: 226)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
@@ -192,6 +229,8 @@ struct FlekPersonalizationView: View {
             .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Self.tileFill))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func sectionHeader(_ text: String) -> some View {
@@ -233,7 +272,8 @@ private struct LayoutGlyph: View {
 
 /// PHPicker wrapper that returns a single chosen image.
 struct FlekPhotoPicker: UIViewControllerRepresentable {
-    var onPick: (UIImage) -> Void
+    var close: () -> Void
+    var onPick: (Result<String, FlekWallpaperImportError>) -> Void
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var config = PHPickerConfiguration()
@@ -253,14 +293,41 @@ struct FlekPhotoPicker: UIViewControllerRepresentable {
         init(_ parent: FlekPhotoPicker) { self.parent = parent }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            picker.dismiss(animated: true)
-            guard let provider = results.first?.itemProvider, provider.canLoadObject(ofClass: UIImage.self) else { return }
-            provider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
-                guard let img = obj as? UIImage else { return }
-                DispatchQueue.main.async { self?.parent.onPick(img) }
+            // Retain the callback, not the disappearing sheet's coordinator.
+            // The cancel path is not an import error.
+            let completion = parent.onPick
+            parent.close()
+            guard let provider = results.first?.itemProvider else { return }
+            guard let typeIdentifier = provider.registeredTypeIdentifiers.first(where: {
+                UTType($0)?.conforms(to: .image) == true
+            }) else {
+                DispatchQueue.main.async { completion(.failure(.open)) }
+                return
+            }
+            let maxPixel = FlekWallpaperImages.screenMaxPixel
+            provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, providerError in
+                guard providerError == nil, let data = data, !data.isEmpty else {
+                    DispatchQueue.main.async { completion(.failure(.open)) }
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let result = FlekWallpaperStore.importPhoto(data, maxPixel: maxPixel)
+                    DispatchQueue.main.async { completion(result) }
+                }
             }
         }
     }
 }
 
 
+
+enum FlekWallpaperImportError: Error, Identifiable {
+    case open, save
+    var id: String { self == .open ? "open" : "save" }
+    var message: LocalizedStringKey {
+        switch self {
+        case .open: return "The photo couldn’t be opened."
+        case .save: return "The wallpaper couldn’t be saved. Your previous selection was kept."
+        }
+    }
+}

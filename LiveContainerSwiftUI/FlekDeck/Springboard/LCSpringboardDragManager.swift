@@ -27,6 +27,7 @@ final class LCDragOperation {
     /// Snapshot of vc.pages before a cascade overflow. Restored if the item
     /// moves to yet another page (undo previous cascade before doing a new one).
     var savedState: [[FlekHomeItem]]?
+    var originalPages: [[FlekHomeItem]] = []
 
     init(item: FlekHomeItem, placeholderView: UIView, dragOffset: CGSize,
          originalPage: Int, originalIndex: Int) {
@@ -64,8 +65,12 @@ final class LCSpringboardDragManager {
             beginDrag(gesture)
         case .changed:
             updateDrag(gesture)
-        default:
+        case .ended:
             endDrag(gesture)
+        case .cancelled, .failed:
+            cancelDrag()
+        default:
+            break
         }
     }
 
@@ -127,7 +132,8 @@ final class LCSpringboardDragManager {
         // In edit mode (or just entered for default app): start drag on an icon
         guard let iconCell = hitIconCell else { return }
 
-        let indexPath = pageCell.collectionView.indexPath(for: iconCell)!
+        guard let indexPath = pageCell.collectionView.indexPath(for: iconCell),
+              pageCell.items.indices.contains(indexPath.item) else { return }
         let item = pageCell.items[indexPath.item]
         guard item.isDraggable else { return }
 
@@ -165,6 +171,7 @@ final class LCSpringboardDragManager {
             originalIndex: indexPath.item
         )
 
+        currentOperation?.originalPages = vc.pages
         pageCell.draggedItemId = item.id
     }
 
@@ -271,6 +278,15 @@ final class LCSpringboardDragManager {
 
         // jSpringBoard pattern: only call moveItem, do NOT touch the data model.
         // The data model is synced at end-of-drag via updateState().
+        guard vc.pages.indices.contains(op.currentPage),
+              pageCell.items.indices.contains(op.currentIndex),
+              pageCell.items.indices.contains(destinationIndex),
+              pageCell.items[op.currentIndex].id == op.itemId else { return }
+        // Collection views only retain visible cells; the complete model must
+        // follow each move, including items the user cannot currently see.
+        let moved = pageCell.items.remove(at: op.currentIndex)
+        pageCell.items.insert(moved, at: destinationIndex)
+        vc.pages[op.currentPage] = pageCell.items
         pageCell.collectionView.moveItem(at: IndexPath(item: op.currentIndex, section: 0),
                                          to: IndexPath(item: destinationIndex, section: 0))
         op.currentIndex = destinationIndex
@@ -283,14 +299,11 @@ final class LCSpringboardDragManager {
 
         cancelPageScrollTimer()
 
-        // jSpringBoard pattern: read the UI state back into the data model.
-        if let pageCell = vc.visiblePageCell(forPage: op.currentPage) {
-            updateState(forPageCell: pageCell, pageIndex: op.currentPage)
+        let before = op.originalPages.map { $0.map(\.id) }
+        let after = vc.pages.map { $0.map(\.id) }
+        if before != after {
+            vc.syncPagesToSwiftUI()
         }
-
-        // Sync flatItems and page sizes back to SwiftUI so page
-        // boundaries survive through persistence and rebuild.
-        vc.syncPagesToSwiftUI()
 
         // jSpringBoard: fix inconsistencies BEFORE the slide-back animation.
         // Skip the dragged cell — it stays hidden until the animation completes.
@@ -344,25 +357,18 @@ final class LCSpringboardDragManager {
         }
     }
 
-    // MARK: - Read cell order back from UICollectionView (jSpringBoard's updateState)
-
-    private func updateState(forPageCell pageCell: LCSpringboardPageCell, pageIndex: Int) {
-        guard let vc = viewController else { return }
-
-        var items: [FlekHomeItem] = []
-        let count = pageCell.collectionView.numberOfItems(inSection: 0)
-        for i in 0..<count {
-            let indexPath = IndexPath(item: i, section: 0)
-            if let cell = pageCell.collectionView.cellForItem(at: indexPath) as? LCSpringboardIconCell,
-               let item = cell.configuredItem {
-                items.append(item)
-            }
+    private func cancelDrag() {
+        guard let vc = viewController, let op = currentOperation else { return }
+        cancelPageScrollTimer()
+        op.placeholderView.removeFromSuperview()
+        currentOperation = nil
+        vc.pages = op.originalPages
+        for cell in vc.outerCollectionView.visibleCells {
+            (cell as? LCSpringboardPageCell)?.draggedItemId = nil
         }
-
-        if !items.isEmpty {
-            pageCell.items = items
-            vc.pages[pageIndex] = items
-        }
+        vc.outerCollectionView.reloadData()
+        vc.scrollToPage(op.originalPage, animated: false)
+        vc.applyPendingItemsIfNeeded()
     }
 
     // MARK: - Page scroll timer (cross-page drag)
@@ -400,11 +406,6 @@ final class LCSpringboardDragManager {
 
         let nextPage = op.currentPage + direction
         guard nextPage >= 0 && nextPage < vc.pages.count else { return }
-
-        // Step 1: Sync current page from cells (moveItem didn't update data)
-        if let currentPageCell = vc.visiblePageCell(forPage: op.currentPage) {
-            updateState(forPageCell: currentPageCell, pageIndex: op.currentPage)
-        }
 
         // Step 2: Find the dragged item's actual index in the data array
         guard let currentIndex = vc.pages[op.currentPage].firstIndex(where: { $0.id == op.itemId }) else { return }

@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import UIKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import ImageIO
@@ -54,126 +55,144 @@ enum FlekWallpaper: Identifiable, Equatable {
     ]
 
     static func from(descriptor: String) -> FlekWallpaper {
-        if descriptor.hasPrefix("gradient:") {
-            let id = String(descriptor.dropFirst("gradient:".count))
-            if let match = collection.first(where: { if case .gradient(let g, _) = $0 { return g == id } else { return false } }) {
-                return match
-            }
-        }
-        if descriptor.hasPrefix("asset:") {
-            return .asset(String(descriptor.dropFirst("asset:".count)))
-        }
-        return .asset("wallpaper0")
+        // Never render a saved string as an arbitrary asset name. Removed/invalid
+        // descriptors get the same default used for a fresh installation.
+        collection.first { $0.id == descriptor } ?? .asset("wallpaper0")
     }
 
-    /// Small, cached rendering for the picker grid and the personalization
-    /// preview. Both draw many wallpapers at tile size at once, so neither may
-    /// touch the full-resolution asset — see `FlekWallpaperImages`.
-    @ViewBuilder
-    func thumbnail() -> some View {
+    var accessibilityName: String {
         switch self {
+        case .gradient(let id, _):
+            return NSLocalizedString(id.capitalized, comment: "Wallpaper gradient")
         case .asset(let name):
-            if let small = FlekWallpaperImages.assetThumbnail(named: name) {
-                Image(uiImage: small).resizable().scaledToFill()
-            } else {
-                Image(name).resizable().scaledToFill()
-            }
-        case .gradient(_, let colors):
-            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            if name == "FlekWallpaperDefault" { return NSLocalizedString("Default wallpaper", comment: "") }
+            let number = Int(name.dropFirst("wallpaper".count)) ?? 0
+            return String.localizedStringWithFormat(NSLocalizedString("Wallpaper %d", comment: "Built-in wallpaper number"), Int32(number + 1))
         }
     }
 
-    /// Full-resolution rendering, for the single wallpaper actually filling the
-    /// screen. Only ever one of these is on screen at a time.
-    @ViewBuilder
-    func fullSize() -> some View {
-        switch self {
-        case .asset(let name):
-            Image(name).resizable().scaledToFill()
-        case .gradient(_, let colors):
-            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
+    @MainActor func thumbnail() -> some View {
+        FlekWallpaperSurface(wallpaper: self, photo: "", maxPixel: FlekWallpaperImages.thumbnailMaxPixel)
+    }
+
+    @MainActor func fullSize() -> some View {
+        FlekWallpaperSurface(wallpaper: self, photo: "", maxPixel: FlekWallpaperImages.screenMaxPixel)
     }
 }
 
 // MARK: - Downsampling
 
-/// Wallpapers are stored at screen resolution, which is the right size for the
-/// one filling the screen and far too big for everything else. A `UIImage` costs
-/// `width * height * 4` bytes the moment it is drawn no matter how small the file
-/// is, so a 1912x2868 wallpaper is 21 MB of bitmap whether it fills the display
-/// or a 110pt preview. The picker grid shows a dozen at once; drawing those at
-/// full size is roughly a quarter of a gigabyte for a few thousand visible
-/// pixels, and LiveContainer is sharing the device with a guest app that needs
-/// that memory more than the grid does.
 enum FlekWallpaperImages {
-    /// Longest edge of a cached thumbnail. The picker tile is 180pt tall and the
-    /// personalization preview 226pt; 600px covers both at 3x with room to spare.
     static let thumbnailMaxPixel: CGFloat = 600
-
-    /// Longest edge of the display in real pixels — the most a full-screen
-    /// wallpaper can ever show.
-    static var screenMaxPixel: CGFloat {
+    @MainActor static var screenMaxPixel: CGFloat {
         let b = UIScreen.main.nativeBounds
         return max(b.width, b.height)
     }
 
-    private static let assetCache = NSCache<NSString, UIImage>()
+    // All work is performed against immutable asset names, or UUID-named photos.
+    // Bounded by decoded pixel cost; NSCache is safe across concurrent tasks.
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        cache.countLimit = 48
+        return cache
+    }()
 
-    /// Downsampled copy of a bundled asset, decoded once and kept small.
-    ///
-    /// Asset catalog images have no file URL, so the full decode cannot be
-    /// skipped outright — but it happens once per wallpaper and is released
-    /// straight away, instead of a dozen full bitmaps staying resident for as
-    /// long as the grid is open.
-    static func assetThumbnail(named name: String) -> UIImage? {
-        if let hit = assetCache.object(forKey: name as NSString) { return hit }
-        guard let full = UIImage(named: name) else { return nil }
-        let longest = max(full.size.width, full.size.height)
+    static func clearAssetCache() { cache.removeAllObjects() }
+
+    static func asset(named name: String, maxPixel: CGFloat) -> UIImage? {
+        let px = max(1, Int(maxPixel.rounded(.up)))
+        let key = "asset:\(name):\(px)" as NSString
+        if let image = cache.object(forKey: key) { return image }
+        guard let original = UIImage(named: name) else { return nil }
+        let longest = max(original.size.width, original.size.height) * original.scale
         guard longest > 0 else { return nil }
-        let small: UIImage
-        if longest > thumbnailMaxPixel {
-            let ratio = thumbnailMaxPixel / longest
-            let target = CGSize(width: full.size.width * ratio, height: full.size.height * ratio)
-            small = full.preparingThumbnail(of: target) ?? full
+        let result: UIImage
+        if longest > CGFloat(px) {
+            let ratio = CGFloat(px) / max(original.size.width, original.size.height)
+            let target = CGSize(width: max(1, original.size.width * ratio),
+                                height: max(1, original.size.height * ratio))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: target, format: format)
+            result = renderer.image { _ in original.draw(in: CGRect(origin: .zero, size: target)) }
         } else {
-            small = full
+            result = original.preparingForDisplay() ?? original
         }
-        assetCache.setObject(small, forKey: name as NSString)
-        return small
+        insert(result, key: key)
+        return result
     }
 
-    static func clearAssetCache() {
-        assetCache.removeAllObjects()
+    static func photo(named name: String, maxPixel: CGFloat) -> UIImage? {
+        guard FlekWallpaperStore.isManagedName(name) else { return nil }
+        let px = max(1, Int(maxPixel.rounded(.up)))
+        let key = "photo:\(name):\(px)" as NSString
+        if let image = cache.object(forKey: key) { return image }
+        guard let url = FlekWallpaperStore.regularPhotoURL(named: name),
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let result = downsample(source, maxPixel: CGFloat(px)) else { return nil }
+        insert(result, key: key)
+        return result
     }
 
-    /// Decodes a file straight to the size actually needed. Unlike the asset
-    /// path this never materialises the full bitmap: ImageIO reads the JPEG at a
-    /// reduced scale, so a 48 MP camera photo never costs its 190 MB.
-    static func downsample(url: URL, maxPixel: CGFloat) -> UIImage? {
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
+    private static func insert(_ image: UIImage, key: NSString) {
+        let bytes = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(image, forKey: key, cost: bytes)
+    }
+
+    static func downsample(_ source: CGImageSource, maxPixel: CGFloat) -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
-            // Bakes in the EXIF orientation. Without it a photo taken in portrait
-            // comes back on its side, since the thumbnail drops the metadata that
-            // would otherwise have told the renderer to rotate it.
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxPixel.rounded(.up)))
         ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: cgImage)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 
-    /// Shrinks an in-memory image so its longest edge is at most `maxPixel`.
-    /// Returns the original when it is already small enough.
-    static func downscale(_ image: UIImage, maxPixel: CGFloat) -> UIImage {
-        let longest = max(image.size.width, image.size.height)
-        guard longest > maxPixel, longest > 0 else { return image }
-        let ratio = maxPixel / longest
-        let target = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
-        return image.preparingThumbnail(of: target) ?? image
+    // Photo (if usable) wins. Both Home and its blur call this exact resolver.
+    // A missing file falls through to the selected descriptor. Gradient
+    // backgrounds draw natively unless a bounded bitmap is needed for the blur.
+    static func resolvedImage(wallpaper: FlekWallpaper, photo: String, maxPixel: CGFloat,
+                              gradientSize: CGSize? = nil) -> UIImage? {
+        if !photo.isEmpty, let image = self.photo(named: photo, maxPixel: maxPixel) { return image }
+        switch wallpaper {
+        case .asset(let name):
+            return asset(named: name, maxPixel: maxPixel) ?? asset(named: "wallpaper0", maxPixel: maxPixel)
+        case .gradient(_, let colors):
+            guard let size = gradientSize else { return nil }
+            return renderGradient(colors: colors, size: size, maxPixel: maxPixel)
+        }
+    }
+}
+
+struct FlekWallpaperSurface: View {
+    let wallpaper: FlekWallpaper
+    let photo: String
+    let maxPixel: CGFloat
+
+    @State private var loaded: (key: String, image: UIImage)?
+    private var key: String { "\(wallpaper.id)|\(photo)|\(Int(maxPixel))" }
+
+    var body: some View {
+        ZStack {
+            if case .gradient(_, let colors) = wallpaper {
+                LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            } else {
+                Color(.secondarySystemBackground)
+            }
+            if let item = loaded, item.key == key {
+                Image(uiImage: item.image).resizable().scaledToFill()
+            }
+        }
+        .task(id: key) {
+            let expected = key, selected = wallpaper, name = photo, px = maxPixel
+            guard let image = await Task.detached(priority: .userInitiated, operation: {
+                FlekWallpaperImages.resolvedImage(wallpaper: selected, photo: name, maxPixel: px)
+            }).value, !Task.isCancelled else { return }
+            loaded = (expected, image)
+        }
     }
 }
 
@@ -185,13 +204,8 @@ struct FlekWallpaperView: View {
 
     var body: some View {
         GeometryReader { geo in
-            Group {
-                if !wallpaperPhoto.isEmpty, let img = FlekWallpaperStore.loadPhoto(named: wallpaperPhoto) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else {
-                    FlekWallpaper.from(descriptor: wallpaperDescriptor).fullSize()
-                }
-            }
+            FlekWallpaperSurface(wallpaper: .from(descriptor: wallpaperDescriptor),
+                                 photo: wallpaperPhoto, maxPixel: FlekWallpaperImages.screenMaxPixel)
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
         }
@@ -199,37 +213,56 @@ struct FlekWallpaperView: View {
     }
 }
 
-/// Stores user-picked photo wallpapers in the app group container.
 enum FlekWallpaperStore {
-    static var directory: URL {
-        let url = LCPath.lcGroupDocPath.appendingPathComponent("Wallpapers", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
+    private static var directory: URL {
+        LCPath.lcGroupDocPath.appendingPathComponent("Wallpapers", isDirectory: true)
     }
 
-    /// Loads a stored photo, decoded no larger than it will be drawn. The default
-    /// caps it at the display's own pixel count; the picker and preview pass
-    /// `FlekWallpaperImages.thumbnailMaxPixel` instead.
-    static func loadPhoto(named name: String,
-                          maxPixel: CGFloat = FlekWallpaperImages.screenMaxPixel) -> UIImage? {
-        let url = directory.appendingPathComponent(name)
-        return FlekWallpaperImages.downsample(url: url, maxPixel: maxPixel)
+    // Accept only the names generated by this app, including pre-UUID photos.
+    static func isManagedName(_ name: String) -> Bool {
+        guard name.hasPrefix("wallpaper-"), name.hasSuffix(".jpg") else { return false }
+        let id = String(name.dropFirst("wallpaper-".count).dropLast(4))
+        if UUID(uuidString: id) != nil { return true }
+        return (1...20).contains(id.utf8.count) && id.utf8.allSatisfy { (48...57).contains($0) }
     }
 
-    @discardableResult
-    static func savePhoto(_ image: UIImage) -> String? {
-        let name = "wallpaper-\(Int(Date().timeIntervalSince1970)).jpg"
-        // Photos arrive straight from the picker at whatever the camera shot —
-        // 48 MP on a recent iPhone, ~190 MB of bitmap. Nothing beyond the
-        // display's own resolution can ever be seen, so store it at that size
-        // rather than paying for the rest on every load and every blur.
-        let sized = FlekWallpaperImages.downscale(image, maxPixel: FlekWallpaperImages.screenMaxPixel)
-        guard let data = sized.jpegData(compressionQuality: 0.85) else { return nil }
+    private static func realDirectory(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink != true
+    }
+
+    static func regularPhotoURL(named name: String) -> URL? {
+        guard isManagedName(name), realDirectory(directory) else { return nil }
+        let file = directory.appendingPathComponent(name)
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+        return file
+    }
+
+    /// All decoding, sizing, encoding and disk work takes place on the
+    /// background import queue. The caller publishes the new name on success only.
+    static func importPhoto(_ data: Data, maxPixel: CGFloat) -> Result<String, FlekWallpaperImportError> {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = FlekWallpaperImages.downsample(source, maxPixel: maxPixel) else { return .failure(.open) }
+        guard let jpeg = image.jpegData(compressionQuality: 0.85) else { return .failure(.save) }
+        let name = "wallpaper-\(UUID().uuidString).jpg"
         do {
-            try data.write(to: directory.appendingPathComponent(name))
-            return name
-        } catch {
-            return nil
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard realDirectory(directory) else { return .failure(.save) }
+            try jpeg.write(to: directory.appendingPathComponent(name), options: .atomic)
+            return .success(name)
+        } catch { return .failure(.save) }
+    }
+
+    /// Only retire the specific photo that was replaced (or a discarded import),
+    /// never sweep the shared directory. Check the actual active value again
+    /// before unlinking; unrelated files, directories and symlinks are left alone.
+    static func retire(_ name: String) {
+        guard isManagedName(name) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            guard LCUtils.appGroupUserDefault.string(forKey: FlekDeckKeys.wallpaperPhoto) != name,
+                  let url = regularPhotoURL(named: name) else { return }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }
@@ -259,122 +292,80 @@ func ciGaussianBlur(_ image: UIImage, radius: CGFloat) -> UIImage? {
 }
 
 /// Renders a gradient to a UIImage so it can be blurred with CIGaussianBlur.
-private func renderGradient(colors: [Color], size: CGSize) -> UIImage? {
-    let renderer = UIGraphicsImageRenderer(size: size)
+private func renderGradient(colors: [Color], size: CGSize, maxPixel: CGFloat) -> UIImage? {
+    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+    let ratio = maxPixel / max(size.width, size.height)
+    let target = CGSize(width: max(1, (size.width * ratio).rounded()),
+                        height: max(1, (size.height * ratio).rounded()))
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1 // The dimensions above are pixels, not display points.
+    format.opaque = true
+    let renderer = UIGraphicsImageRenderer(size: target, format: format)
     return renderer.image { ctx in
         let cgColors = colors.map { UIColor($0).cgColor }
         guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                        colors: cgColors as CFArray,
-                                        locations: nil) else { return }
-        ctx.cgContext.drawLinearGradient(
-            gradient,
-            start: .zero,
-            end: CGPoint(x: size.width, y: size.height),
-            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-        )
+                                        colors: cgColors as CFArray, locations: nil) else { return }
+        ctx.cgContext.drawLinearGradient(gradient, start: .zero,
+                                         end: CGPoint(x: target.width, y: target.height), options: [])
     }
 }
 
-/// Bottom gradient blur overlay using CIGaussianBlur — pure blur, no tint.
 struct FlekBlurredWallpaperOverlay: View {
     @AppStorage(FlekDeckKeys.wallpaperName, store: LCUtils.appGroupUserDefault)
     private var wallpaperDescriptor: String = FlekWallpaper.defaultDescriptor
     @AppStorage(FlekDeckKeys.wallpaperPhoto, store: LCUtils.appGroupUserDefault)
     private var wallpaperPhoto: String = ""
-
+    @Environment(\.displayScale) private var scale
     var radius: CGFloat = 20
 
-    @State private var blurredImage: UIImage?
+    @State private var displayed: (key: String, image: UIImage)?
+    private static let blurMaxPixel: CGFloat = 720
+    private static let blurCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>(); cache.countLimit = 8; return cache
+    }()
+    static func clearBlurCache() { blurCache.removeAllObjects() }
 
     var body: some View {
         GeometryReader { geo in
-            if let blurred = blurredImage {
-                Image(uiImage: blurred)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height + 6)
-                    .clipped()
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.8),
-                                .init(color: .white, location: 1.0),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+            let size = geo.size
+            let renderedWidth = size.width * scale, renderedHeight = size.height * scale
+            let width = renderedWidth.isFinite && renderedWidth > 0 && renderedWidth < CGFloat(Int.max)
+                ? Int(renderedWidth.rounded(.down)) : 0
+            let height = renderedHeight.isFinite && renderedHeight > 0 && renderedHeight < CGFloat(Int.max)
+                ? Int(renderedHeight.rounded(.down)) : 0
+            let key = "\(wallpaperDescriptor)|\(wallpaperPhoto)|\(radius)|\(width)x\(height)"
+            Color.clear.overlay {
+                if let entry = displayed, entry.key == key {
+                    Image(uiImage: entry.image)
+                        .resizable().scaledToFill()
+                        .frame(width: size.width, height: size.height + 6)
+                        .clipped()
+                        .mask(LinearGradient(stops: [
+                            .init(color: .clear, location: 0.8), .init(color: .white, location: 1)
+                        ], startPoint: .top, endPoint: .bottom))
+                }
+            }
+            .task(id: key) {
+                guard width > 0, height > 0 else { return }
+                if let image = Self.blurCache.object(forKey: key as NSString) {
+                    displayed = (key, image)
+                    return
+                }
+                let wallpaper = FlekWallpaper.from(descriptor: wallpaperDescriptor)
+                let photo = wallpaperPhoto, blurRadius = radius
+                let displayPixels = CGFloat(max(width, height)), maxBlurPixel = Self.blurMaxPixel
+                let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    guard let source = FlekWallpaperImages.resolvedImage(wallpaper: wallpaper, photo: photo,
+                                                                       maxPixel: maxBlurPixel,
+                                                                       gradientSize: size) else { return nil }
+                    let sourcePixels = max(source.size.width, source.size.height) * source.scale
+                    return ciGaussianBlur(source, radius: blurRadius * min(1, sourcePixels / displayPixels))
+                }.value
+                guard !Task.isCancelled, let image = image else { return }
+                Self.blurCache.setObject(image, forKey: key as NSString)
+                displayed = (key, image)
             }
         }
         .ignoresSafeArea()
-        .onAppear { generateBlurred() }
-        .onChange(of: wallpaperDescriptor) { _ in generateBlurred() }
-        .onChange(of: wallpaperPhoto) { _ in generateBlurred() }
     }
-
-    /// Blurred wallpapers, keyed by what produced them. `generateBlurred` runs on
-    /// every appear — including each return from an app — and a Gaussian blur over a
-    /// full-screen image is not cheap to repeat for a result that cannot have changed.
-    private static let blurCache = NSCache<NSString, UIImage>()
-
-    static func clearBlurCache() {
-        blurCache.removeAllObjects()
-    }
-
-    private func generateBlurred() {
-        let cacheKey = "\(wallpaperPhoto)|\(wallpaperDescriptor)|\(radius)" as NSString
-        if let cached = Self.blurCache.object(forKey: cacheKey) {
-            blurredImage = cached
-            return
-        }
-
-        let screenSize = UIScreen.main.bounds.size
-        let sourceImage: UIImage?
-
-        // A Gaussian blur is a lowpass filter: everything it is about to throw
-        // away is exactly the detail that full resolution buys. Running it over a
-        // 1912x2868 wallpaper costs 21 MB of bitmap and millions of pixel reads
-        // to produce something indistinguishable from the same blur done small
-        // and scaled back up — and the result is only ever shown as a soft strip
-        // along the bottom edge. Shrink first, and scale the radius to match so
-        // the blur keeps the same apparent softness.
-        if !wallpaperPhoto.isEmpty {
-            sourceImage = FlekWallpaperStore.loadPhoto(named: wallpaperPhoto,
-                                                       maxPixel: Self.blurMaxPixel)
-        } else {
-            let wp = FlekWallpaper.from(descriptor: wallpaperDescriptor)
-            switch wp {
-            case .asset(let name):
-                sourceImage = UIImage(named: name).map {
-                    FlekWallpaperImages.downscale($0, maxPixel: Self.blurMaxPixel)
-                }
-            case .gradient(_, let colors):
-                sourceImage = renderGradient(colors: colors, size: screenSize)
-            }
-        }
-
-        guard let source = sourceImage else {
-            blurredImage = nil
-            return
-        }
-
-        // How far the source was shrunk, so the radius can follow it down.
-        let longest = max(source.size.width, source.size.height)
-        let scaledRadius = longest > 0
-            ? radius * min(1, longest / FlekWallpaperImages.screenMaxPixel)
-            : radius
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = ciGaussianBlur(source, radius: scaledRadius)
-            DispatchQueue.main.async {
-                if let result { Self.blurCache.setObject(result, forKey: cacheKey) }
-                blurredImage = result
-            }
-        }
-    }
-
-    /// Longest edge the blur works at. The output is soft by definition, so it
-    /// upscales back to the screen with nothing visibly lost.
-    private static let blurMaxPixel: CGFloat = 720
 }
-

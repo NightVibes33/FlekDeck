@@ -80,6 +80,7 @@ final class LCSpringboardViewController: UIViewController {
             self, selector: #selector(cardBackgroundVisibilityDidChange),
             name: Notification.Name("FlekDeckCardBackgroundVisibilityChanged"),
             object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(cardBackgroundVisibilityDidChange), name: Notification.Name("FlekDeckDynamicColorsChanged"), object: nil)
     }
 
     @objc private func cardBackgroundVisibilityDidChange() {
@@ -147,14 +148,10 @@ final class LCSpringboardViewController: UIViewController {
         }
 
         // Page control overlays the bottom of the CV.
-        let pageControlTopPadding: CGFloat = 4
-        let pageControlHeight: CGFloat = 10
-        pageControl.frame = CGRect(
-            x: 0,
-            y: cvHeight - pageControlHeight - pageControlTopPadding,
-            width: view.bounds.width,
-            height: pageControlHeight
-        )
+        let dotSize = pageControl.size(forNumberOfPages: max(1, pages.count))
+        let controlWidth = min(view.bounds.width, max(44, dotSize.width + 16))
+        pageControl.frame = CGRect(x: (view.bounds.width - controlWidth) / 2,
+                                   y: max(0, cvHeight - 44), width: controlWidth, height: 44)
         // Recalculate items-per-page; re-paginate if it changed.
         let oldIPP = itemsPerPage
         recalculateItemsPerPage()
@@ -204,7 +201,7 @@ final class LCSpringboardViewController: UIViewController {
         pageControl.hidesForSinglePage = true
         pageControl.isUserInteractionEnabled = true
         pageControl.addTarget(self, action: #selector(pageControlTapped(_:)), for: .valueChanged)
-        pageControl.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
+        // Use an unscaled 44-point target; only the dots draw inside it.
 
         view.addSubview(pageControl)
     }
@@ -350,10 +347,16 @@ final class LCSpringboardViewController: UIViewController {
         var offset = 0
 
         if let sizes = storedSizes, !sizes.isEmpty {
-            for size in sizes where offset < flatItems.count {
+            for size in sizes where size > 0 && offset < flatItems.count {
                 let count = min(size, flatItems.count - offset)
-                newPages.append(Array(flatItems[offset..<(offset + count)]))
-                offset += count
+                let end = offset + count
+                // An old page may have been stored in a larger window.
+                // Split that whole page, not just its visible cells.
+                while offset < end {
+                    let next = offset + min(itemsPerPage, end - offset)
+                    newPages.append(Array(flatItems[offset..<next]))
+                    offset = next
+                }
             }
 
             // Fill the last page up to itemsPerPage before creating new pages.
@@ -493,7 +496,7 @@ final class LCSpringboardViewController: UIViewController {
             // Uses reloadData instead of deleteItems to avoid conflicts
             // with ongoing leaveEditingMode animations.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                guard let self else { return }
+                guard let self, !self.isInEditMode, !self.dragManager.isDragging else { return }
 
                 // Editing is over, so the trailing drop target goes too.
                 if self.removeEmptyPages() {
@@ -508,9 +511,8 @@ final class LCSpringboardViewController: UIViewController {
                     self.outerCollectionView.setContentOffset(offset, animated: true)
                 }
 
-                // Always sync page sizes and flat items back to SwiftUI
-                // so page boundaries survive through persistence and rebuild.
-                self.syncPagesToSwiftUI()
+                // Exiting edit mode is not a reorder. A completed drag already
+                // persisted the order; avoid turning an automatic sort into Custom.
             }
         }
 
@@ -541,6 +543,19 @@ final class LCSpringboardViewController: UIViewController {
             updateItems(pending)
         }
         pendingItems = nil
+    }
+
+    /// A replacement may preserve the tile ID but swap its model instance.
+    /// Keep offscreen page data and visible cells on the same current model.
+    func replaceItemsKeepingLayout(_ items: [FlekHomeItem]) {
+        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        flatItems = items
+        for index in pages.indices {
+            pages[index] = pages[index].map { byID[$0.id] ?? $0 }
+            if let visible = visiblePageCell(forPage: index) {
+                visible.items = pages[index]
+            }
+        }
     }
 
     // MARK: - Install state update
@@ -588,32 +603,9 @@ final class LCSpringboardViewController: UIViewController {
     /// sizes and filling the last page up to `itemsPerPage` — matching
     /// `paginateFromFlatItems()` exactly.
     func pageForFlatIndex(_ index: Int) -> Int {
-        guard itemsPerPage > 0 else { return 0 }
-
-        let sizes = LCUtils.appGroupUserDefault.array(
-            forKey: FlekDeckKeys.homeScreenPageSizes
-        ) as? [Int] ?? []
-
-        if !sizes.isEmpty {
-            var offset = 0
-            for (page, size) in sizes.enumerated() {
-                offset += size
-                if index < offset { return page }
-            }
-            // Beyond stored sizes: the last page can still hold items
-            // up to itemsPerPage (mirroring paginateFromFlatItems).
-            let lastPageSize = sizes.last ?? 0
-            let room = max(0, itemsPerPage - lastPageSize)
-            let beyondStored = index - offset
-            if beyondStored < room {
-                return sizes.count - 1
-            }
-            // Truly new pages beyond the last stored page's capacity
-            let beyondLastPage = beyondStored - room
-            return sizes.count + beyondLastPage / itemsPerPage
-        }
-
-        return index / itemsPerPage
+        guard flatItems.indices.contains(index), !pages.isEmpty else { return 0 }
+        let id = flatItems[index].id
+        return pages.firstIndex(where: { page in page.contains { $0.id == id } }) ?? 0
     }
 
     // MARK: - Helpers

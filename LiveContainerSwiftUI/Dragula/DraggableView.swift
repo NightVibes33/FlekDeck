@@ -14,6 +14,7 @@ struct DraggableView<Preview: View, DropView: View>: UIViewRepresentable {
     let itemProvider: () -> NSItemProvider
     let onDragWillBegin: (() -> Void)?
     let onDragWillEnd: (() -> Void)?
+    let onDragCancelled: (() -> Void)?
     /// When true, the view shows the drop placeholder instead of the full
     /// preview. This is needed for cross-page drags: SwiftUI destroys and
     /// recreates the DraggableView when the item moves to a different page's
@@ -26,7 +27,8 @@ struct DraggableView<Preview: View, DropView: View>: UIViewRepresentable {
         itemProvider: @escaping () -> NSItemProvider,
         isBeingDragged: Bool = false,
         onDragWillBegin: (() -> Void)? = nil,
-        onDragWillEnd: (() -> Void)? = nil
+        onDragWillEnd: (() -> Void)? = nil,
+        onDragCancelled: (() -> Void)? = nil
     ) {
         self.preview = preview
         self.dropView = dropView
@@ -34,6 +36,7 @@ struct DraggableView<Preview: View, DropView: View>: UIViewRepresentable {
         self.isBeingDragged = isBeingDragged
         self.onDragWillBegin = onDragWillBegin
         self.onDragWillEnd = onDragWillEnd
+        self.onDragCancelled = onDragCancelled
     }
 
     func makeUIView(context: Context) -> DraggableUIView<Preview, DropView> {
@@ -42,12 +45,15 @@ struct DraggableView<Preview: View, DropView: View>: UIViewRepresentable {
             dropView: dropView,
             itemProvider: itemProvider,
             onDragWillBegin: onDragWillBegin,
-            onDragWillEnd: onDragWillEnd
+            onDragWillEnd: onDragWillEnd,
+            onDragCancelled: onDragCancelled
         )
         return view
     }
 
     func updateUIView(_ uiView: DraggableUIView<Preview, DropView>, context: Context) {
+        uiView.updateContent(preview: preview(), drop: dropView(), provider: itemProvider,
+                             begin: onDragWillBegin, end: onDragWillEnd, cancel: onDragCancelled)
         uiView.cornerRadius = context.environment.dragPreviewCornerRadius
         uiView.setDraggedAppearance(isBeingDragged)
     }
@@ -56,11 +62,10 @@ struct DraggableView<Preview: View, DropView: View>: UIViewRepresentable {
 class DraggableUIView<Preview: View, DropView: View>: UIView, UIDragInteractionDelegate {
 
     var cornerRadius: CGFloat = 12
-    private let preview: () -> Preview
-    private let dropView: () -> DropView
-    private let itemProvider: () -> NSItemProvider
-    private let onDragWillBegin: (() -> Void)?
-    private let onDragWillEnd: (() -> Void)?
+    private var itemProvider: () -> NSItemProvider
+    private var onDragWillBegin: (() -> Void)?
+    private var onDragWillEnd: (() -> Void)?
+    private var onDragCancelled: (() -> Void)?
 
     private var previewHostingController: UIHostingController<Preview>?
     private var dropViewHostingController: UIHostingController<DropView>?
@@ -80,13 +85,13 @@ class DraggableUIView<Preview: View, DropView: View>: UIView, UIDragInteractionD
         dropView: @escaping () -> DropView,
         itemProvider: @escaping () -> NSItemProvider,
         onDragWillBegin: (() -> Void)?,
-        onDragWillEnd: (() -> Void)?
+        onDragWillEnd: (() -> Void)?,
+        onDragCancelled: (() -> Void)?
     ) {
-        self.preview = preview
-        self.dropView = dropView
         self.itemProvider = itemProvider
         self.onDragWillBegin = onDragWillBegin
         self.onDragWillEnd = onDragWillEnd
+        self.onDragCancelled = onDragCancelled
         super.init(frame: .zero)
         clipsToBounds = false
 
@@ -119,6 +124,16 @@ class DraggableUIView<Preview: View, DropView: View>: UIView, UIDragInteractionD
 
         let dragInteraction = UIDragInteraction(delegate: self)
         addInteraction(dragInteraction)
+    }
+
+    func updateContent(preview: Preview, drop: DropView, provider: @escaping () -> NSItemProvider,
+                       begin: (() -> Void)?, end: (() -> Void)?, cancel: (() -> Void)?) {
+        previewHostingController?.rootView = preview
+        dropViewHostingController?.rootView = drop
+        itemProvider = provider
+        onDragWillBegin = begin
+        onDragWillEnd = end
+        onDragCancelled = cancel
     }
 
     /// Called from updateUIView to show the drop placeholder for items that
@@ -242,7 +257,11 @@ class DraggableUIView<Preview: View, DropView: View>: UIView, UIDragInteractionD
             self.isAnimatingDrop = false
         }
 
-        onDragWillEnd?()
+        if (operation == .cancel || operation == .forbidden), let cancel = onDragCancelled {
+            cancel()
+        } else {
+            onDragWillEnd?()
+        }
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool {

@@ -35,6 +35,24 @@ struct FlekImagePlaceholder: View {
     var pulses: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if pulses && !reduceMotion {
+                FlekPulsingPlaceholder(cornerRadius: cornerRadius)
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(FlekPlaceholderStyle.fill)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// Removing this view also removes the repeating animation. Merely updating
+// state on an already-animating layer leaves the repeatForever cycle running.
+private struct FlekPulsingPlaceholder: View {
+    let cornerRadius: CGFloat
     @State private var dimmed = false
 
     var body: some View {
@@ -42,10 +60,7 @@ struct FlekImagePlaceholder: View {
             .fill(FlekPlaceholderStyle.fill)
             .opacity(dimmed ? FlekPlaceholderStyle.dimmedOpacity : 1)
             .onAppear {
-                guard pulses, let animation = FlekPlaceholderStyle.pulse(reduceMotion: reduceMotion)
-                else { return }
-                withAnimation(animation) { dimmed = true }
+                withAnimation(FlekPlaceholderStyle.pulse(reduceMotion: false)) { dimmed = true }
             }
-            .accessibilityHidden(true)
     }
 }
