@@ -10,6 +10,16 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct CustomSortSheetModifier: ViewModifier {
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) {
+            FlekHomeSortView()
+        }
+    }
+}
+
 private extension View {
     /// The two-layer shadow used on the installer's bottom-bar controls: a soft
     /// ambient shadow plus a tighter contact shadow for contrast over the blur.
@@ -671,9 +681,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $helpPresent) {
             LCHelpView(isPresent: $helpPresent)
         }
-        .sheet(isPresented: $customSortViewPresent) {
-            customSortSheet
-        }
+        .modifier(CustomSortSheetModifier(isPresented: $customSortViewPresent))
         .onAppear(perform: handleInitialAppearance)
         .onChange(of: sharedModel.deepLink) { link in
             guard sharedModel.selectedTab == .apps, let link else { return }
