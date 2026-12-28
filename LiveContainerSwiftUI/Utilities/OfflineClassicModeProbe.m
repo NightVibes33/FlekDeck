@@ -9,7 +9,9 @@
 #import <dlfcn.h>
 #import "LCUtils.h"
 
-void bypass_os_variant_has_internal_content(void (^block)(void));
+static void LCFlekClassicProbeBypass(void (^block)(void)) {
+    if (block) block();
+}
 
 static BOOL LCSetScalarIvar(id object, const char *name, const void *value, size_t size) {
     Ivar ivar = class_getInstanceVariable(object_getClass(object), name);
@@ -222,7 +224,7 @@ static BOOL LCSetScalarIvar(id object, const char *name, const void *value, size
 @end
 
 void LCLoadSpringBoardFramework(void) {
-    bypass_os_variant_has_internal_content(^{
+    LCFlekClassicProbeBypass(^{
         dlerror();
         void *springBoard = dlopen("/System/Library/PrivateFrameworks/SpringBoard.framework/SpringBoard",
                                    RTLD_LAZY | RTLD_GLOBAL);
