@@ -313,7 +313,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         self.searchContext = searchContext
     }
     
-    var body: some View {
+    private var homeRootContent: AnyView {
+        AnyView(
         ZStack {
             ZStack {
                 FlekWallpaperView()
@@ -396,6 +397,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .transition(.opacity)
             }
         }
+        )
+    }
+
+    var body: some View {
+        homeRootContent
         .animation(.easeOut(duration: 0.25), value: showSearch)
         .onAppear {
             homeBottomSafeInset = LCDeviceSafeArea.bottomInset()
