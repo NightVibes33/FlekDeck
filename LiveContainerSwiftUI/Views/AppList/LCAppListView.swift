@@ -658,11 +658,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .onAppear {
             handleInitialAppearance()
         }
-        .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == .apps, let link else { return }
-            sharedModel.deepLink = nil
-            handleURL(url: link)
-        }
+        .onChange(of: sharedModel.deepLink, perform: handleDeepLinkChange)
         .onDrop(of: [.url], isTargeted: nil, perform: handleDroppedURLProviders)
         .onReceive(
             NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification),
@@ -2432,6 +2428,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         installFromUrl(urlStr: installURL.absoluteString)
+    }
+
+    private func handleDeepLinkChange(_ link: URL?) {
+        guard sharedModel.selectedTab == .apps, let link else { return }
+        sharedModel.deepLink = nil
+        handleURL(url: link)
     }
 
     func promptForGeneratedIconStyle() async -> GeneratedIconStyle? {
