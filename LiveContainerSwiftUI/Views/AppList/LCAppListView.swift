@@ -570,10 +570,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } message: {
             Text(errorInfo)
         }
-        .alert("lc.flek.installFailedTitle".loc, isPresented: Binding(
-            get: { failedInstallItem != nil },
-            set: { if !$0 { failedInstallItem = nil } }
-        ), presenting: failedInstallItem) { item in
+        .alert("lc.flek.installFailedTitle".loc,
+               isPresented: failedInstallAlertBinding,
+               presenting: failedInstallItem) { item in
             Button("lc.common.delete".loc, role: .destructive) {
                 installQueue.dismissFailed(item)
                 failedInstallItem = nil
@@ -735,6 +734,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             hasNavigationTarget: navigationTarget != nil,
             hasGameWarningTarget: gameWarningTarget != nil
         ))
+    }
+
+    private var failedInstallAlertBinding: Binding<Bool> {
+        Binding<Bool>(
+            get: { failedInstallItem != nil },
+            set: { isPresented in
+                guard !isPresented else { return }
+                failedInstallItem = nil
+            }
+        )
     }
 
     private func handleInitialAppearance() {
