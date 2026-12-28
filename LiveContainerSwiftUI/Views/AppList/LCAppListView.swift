@@ -40,6 +40,16 @@ private struct FailedInstallAlertModifier: ViewModifier {
     }
 }
 
+private struct CustomSortSheetModifier: ViewModifier {
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) {
+            LCCustomSortView()
+        }
+    }
+}
+
 private extension View {
     /// The two-layer shadow used on the installer's bottom-bar controls: a soft
     /// ambient shadow plus a tighter contact shadow for contrast over the blur.
@@ -644,9 +654,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $helpPresent) {
             LCHelpView(isPresent: $helpPresent)
         }
-        .sheet(isPresented: $customSortViewPresent) {
-            LCCustomSortView()
-        }
+        .modifier(CustomSortSheetModifier(isPresented: $customSortViewPresent))
         .onAppear {
             handleInitialAppearance()
         }
