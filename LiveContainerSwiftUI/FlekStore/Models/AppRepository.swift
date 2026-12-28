@@ -46,6 +46,9 @@ struct AppRepository: Codable, Equatable, Identifiable {
 }
 
 extension AppRepository {
+    /// Stable identity for a source across reloads and decoded UUID changes.
+    var stableID: String { Self.sourceKey(sourceURL) }
+
     static func readManifest(at url: URL) async throws -> AppRepository {
         let data = try await FlekCatalogMetadata.metadata(at: url)
         return try await Task.detached(priority: .utility) {
