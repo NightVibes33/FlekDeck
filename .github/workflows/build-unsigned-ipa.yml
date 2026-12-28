@@ -201,8 +201,10 @@ jobs:
           grep -q '<string>stikdebug</string>' LiveContainer/Info.plist
           grep -q '<string>stikjit</string>' LiveContainer/Info.plist
           grep -q '<string>stosdebug</string>' LiveContainer/Info.plist
-          grep -q 'stikdebug://enable-jit' LiveContainerSwiftUI/Utilities/LCUtilsExtensions.swift
-          grep -q 'stikdebug://enable-jit' LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
+          grep -q 'request.scheme = "stikdebug"' LiveContainerSwiftUI/Utilities/LCUtilsExtensions.swift
+          grep -q 'request.host = "enable-jit"' LiveContainerSwiftUI/Utilities/LCUtilsExtensions.swift
+          grep -q 'request.scheme = "stikdebug"' LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
+          grep -q 'request.host = "enable-jit"' LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
           grep -q 'bookmarkDataWithOptions' MultitaskSupport/AppSceneViewController.m
           grep -q 'LCParallelGuestViewportBridge' TweakLoader/UIKit+GuestHooks.m
           grep -q 'lc_parallelGuest_bounds' TweakLoader/UIKit+GuestHooks.m

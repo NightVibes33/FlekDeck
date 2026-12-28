@@ -1,2 +1,2 @@
-trigger: jit-tiktok-parallel-fix-20261227
-reason: build clean-shell IPA after canonical StikDebug JIT routing and TikTok Parallel viewport repair
+trigger: clean-shell-jit-tiktok-verify-20261227
+reason: rerun IPA after URLComponents verification fix; continue clean-shell handoff audit
