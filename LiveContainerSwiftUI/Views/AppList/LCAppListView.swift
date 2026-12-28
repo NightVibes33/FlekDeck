@@ -10,6 +10,35 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct InstallReplaceAlertModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let options: [AppReplaceOption]
+    let select: (AppReplaceOption?) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "lc.appList.installation".loc,
+            isPresented: $isPresented
+        ) {
+            ForEach(options, id: \.self) { option in
+                Button(
+                    role: option.isReplace ? .destructive : nil,
+                    action: { select(option) }
+                ) {
+                    Text(option.isReplace
+                         ? "lc.appList.updateReplace %@".localizeWithFormat(option.nameOfFolderToInstall)
+                         : "lc.appList.installAsNew".loc)
+                }
+            }
+            Button("lc.appList.abortInstallation".loc, role: .cancel) {
+                select(nil)
+            }
+        } message: {
+            Text("lc.appList.installReplaceTip".loc)
+        }
+    }
+}
+
 private struct RunWhenMultitaskAlertModifier: ViewModifier {
     @Binding var isPresented: Bool
     let confirm: () -> Void
@@ -669,28 +698,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }, onDismiss: {
             choosingIPA = false
         })
-        .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
-            ForEach(installOptions, id: \.self) { installOption in
-                Button(role: installOption.isReplace ? .destructive : nil, action: {
-                    installReplaceAlert.close(result: installOption)
-                }, label: {
-                    // The replace options used to be labelled with the bundle
-                    // folder alone, which reads as a heading rather than as the
-                    // thing the button is about to do to it.
-                    Text(installOption.isReplace
-                         ? "lc.appList.updateReplace %@".localizeWithFormat(installOption.nameOfFolderToInstall)
-                         : "lc.appList.installAsNew".loc)
-                })
-                
-            }
-            Button(role: .cancel, action: {
-                installReplaceAlert.close(result: nil)
-            }, label: {
-                Text("lc.appList.abortInstallation".loc)
-            })
-        } message: {
-            Text("lc.appList.installReplaceTip".loc)
-        }
+        .modifier(InstallReplaceAlertModifier(
+            isPresented: $installReplaceAlert.show,
+            options: installOptions,
+            select: selectInstallReplaceOption
+        ))
         .modifier(RunWhenMultitaskAlertModifier(
             isPresented: $runWhenMultitaskAlert.show,
             confirm: confirmRunWhenMultitask,
@@ -822,6 +834,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         try await installIpaFile(fileURL, item: item)
+    }
+
+    private func selectInstallReplaceOption(_ option: AppReplaceOption?) {
+        installReplaceAlert.close(result: option)
     }
 
     private func confirmRunWhenMultitask() {
