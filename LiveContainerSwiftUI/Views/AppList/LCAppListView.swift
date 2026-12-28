@@ -701,19 +701,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $customSortViewPresent) {
             FlekHomeSortView()
         }
-        .onAppear() {
-            if !isViewAppeared {
-                if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
-                    Task { await openWebView(urlString: webpageUrlStr) }
-                    UserDefaults.standard.set(nil, forKey: "webPageToOpen")
-                }
-                
-                guard sharedModel.selectedTab == .apps, let link = sharedModel.deepLink else { return }
-                sharedModel.deepLink = nil
-                handleURL(url: link)
-                isViewAppeared = true
-            }
-        }
+        .onAppear(perform: handleInitialAppearance)
         .onChange(of: sharedModel.deepLink) { link in
             guard sharedModel.selectedTab == .apps, let link else { return }
             sharedModel.deepLink = nil
@@ -747,6 +735,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             hasNavigationTarget: navigationTarget != nil,
             hasGameWarningTarget: gameWarningTarget != nil
         ))
+    }
+
+    private func handleInitialAppearance() {
+        guard !isViewAppeared else { return }
+
+        if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
+            Task { await openWebView(urlString: webpageUrlStr) }
+            UserDefaults.standard.set(nil, forKey: "webPageToOpen")
+        }
+
+        if sharedModel.selectedTab == .apps, let link = sharedModel.deepLink {
+            sharedModel.deepLink = nil
+            handleURL(url: link)
+        }
+
+        isViewAppeared = true
     }
 
     /// Erased to AnyView — see `homeBottomBar` for why.
