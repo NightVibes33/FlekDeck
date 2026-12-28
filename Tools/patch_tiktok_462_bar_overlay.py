@@ -110,9 +110,11 @@ static void LCTikTok462ScheduleBarOverlay(id object) {
 }
 
 static void LCTikTok462ControllerDidLayout(id object, SEL selector) {
+    LCTikTokClampRootController(object);
     if(LCTikTok462OriginalControllerDidLayout) {
         ((void (*)(id, SEL))LCTikTok462OriginalControllerDidLayout)(object, selector);
     }
+    LCTikTokClampRootController(object);
     LCTikTok462ApplyBarOverlay(object);
     LCTikTok462ScheduleBarOverlay(object);
 }

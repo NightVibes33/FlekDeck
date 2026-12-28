@@ -77,6 +77,9 @@
 		<string>flekdeck</string>
 		<string>flekdeck2</string>
 		<string>flekdeck3</string>
+		<string>stikdebug</string>
+		<string>stikjit</string>
+		<string>stosdebug</string>
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
@@ -320,7 +323,5 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<key>fsPassword</key>
-	<string>12345</string>
 </dict>
 </plist>

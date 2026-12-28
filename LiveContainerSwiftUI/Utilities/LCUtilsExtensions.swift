@@ -355,64 +355,84 @@ extension LCUtils {
             }
             
         } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC {
-            var launchURLStr = "stikjit://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)"
-
-            if let script = script, !script.isEmpty {
-                launchURLStr += "&script-data=\(script)"
+            guard let bundleID = Bundle.main.bundleIdentifier else {
+                onServerMessage?("Unable to determine FlekDeck's bundle identifier for StikDebug.")
+                return false
             }
-            let launchURL : URL
+
+            var request = URLComponents()
+            request.scheme = "stikdebug"
+            request.host = "enable-jit"
+            request.queryItems = [
+                URLQueryItem(name: "bundle-id", value: bundleID),
+                URLQueryItem(name: "pid", value: String(ProcessInfo.processInfo.processIdentifier))
+            ]
+            if let script, !script.isEmpty {
+                request.queryItems?.append(URLQueryItem(name: "script-data", value: script))
+            }
+            guard let directURL = request.url else {
+                onServerMessage?("Unable to build the StikDebug JIT request.")
+                return false
+            }
+
             if jitEnabler == .StikJITLC {
-                let encodedStr = Data(launchURLStr.utf8).base64EncodedString()
+                let encodedURL = Data(directURL.absoluteString.utf8).base64EncodedString()
 
-
-                var appToLaunch: LCAppModel? = nil
-                // find an app that can respond to stikjit://
+                var appToLaunch: LCAppModel?
+                // Find an app that can respond to the current StikDebug scheme.
                 appLoop:
                 for app in DataManager.shared.model.apps {
-                    if let schemes = app.appInfo.urlSchemes() {
-                        for scheme in schemes {
-                            if let scheme = scheme as? String, scheme == "stikjit" {
-                                appToLaunch = app
-                                break appLoop
-                            }
-                        }
+                    if let schemes = app.appInfo.urlSchemes(),
+                       (schemes.contains("stikdebug") || schemes.contains("stikjit")) {
+                        appToLaunch = app
+                        break appLoop
                     }
                 }
                 guard let appToLaunch else {
                     onServerMessage?("StikDebug is not installed in LiveContainer.")
                     return false
                 }
-                
+
                 if !appToLaunch.uiIsShared {
                     onServerMessage?("StikDebug is installed in LiveContainer, but is not a shared app. Convert it to a shared app to continue.")
                     return false
                 }
-                // check if stikdebug is already running
                 var freeScheme = LCSharedUtils.getContainerUsingLCScheme(withFolderName: appToLaunch.uiDefaultDataFolder)
-                
-                if(freeScheme == nil) {
-                    // if not, try to find a free lc
+                if freeScheme == nil {
                     forEachInstalledLC(isFree: true) { scheme, shouldBreak in
                         freeScheme = scheme
                         shouldBreak = true
                     }
                 }
                 guard let freeScheme else {
-                    onServerMessage?("No free LiveContainer is available. Please either: \n(1)close one, \n(2)install a new one, \n(3)choose another method to enable JIT.")
+                    onServerMessage?("No free LiveContainer is available. Please either: \\n(1)close one, \\n(2)install a new one, \\n(3)choose another method to enable JIT.")
                     return false
                 }
-                
-                launchURL = URL(string: "\(freeScheme)://open-url?url=\(encodedStr)")!
+
+                var extensionURL = URLComponents()
+                extensionURL.scheme = freeScheme
+                extensionURL.host = "open-url"
+                extensionURL.queryItems = [URLQueryItem(name: "url", value: encodedURL)]
+                guard let launchURL = extensionURL.url else {
+                    onServerMessage?("Unable to build the LiveContainer StikDebug handoff.")
+                    return false
+                }
                 LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
                 LCUtils.appGroupUserDefault.set(appToLaunch.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
                 LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
                 onServerMessage?("JIT acquisition will continue in another LiveContainer.")
-                
+                let opened = await UIApplication.shared.open(launchURL)
+                if !opened {
+                    onServerMessage?("Unable to open the LiveContainer StikDebug handoff.")
+                }
             } else {
-                launchURL = URL(string: launchURLStr)!
                 onServerMessage?("JIT acquisition will continue in StikDebug.")
+                let opened = await UIApplication.shared.open(directURL)
+                if !opened {
+                    onServerMessage?("Unable to open StikDebug. Install or update StikDebug, then try again.")
+                }
             }
-            await UIApplication.shared.open(launchURL)
+        }
         } else if jitEnabler == .SideStore {
             onServerMessage?("JIT acquisition will continue in SideStore.")
             let launchURL = URL(string: "sidestore://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)")!

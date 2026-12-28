@@ -198,6 +198,9 @@ jobs:
           xcrun swiftc -frontend -parse LiveContainerSwiftUI/Views/Settings/LCJITLessDiagnoseView.swift
           grep -q 'com.fs.flekdeck' SideStoreSupport/SideStoreHooks.m
           grep -q 'flekdeck-side-source.json' SideStoreSupport/SideStoreHooks.m
+          grep -q '<string>stikdebug</string>' LiveContainer/Info.plist
+          grep -q '<string>stikjit</string>' LiveContainer/Info.plist
+          grep -q '<string>stosdebug</string>' LiveContainer/Info.plist
           grep -q 'stikdebug://enable-jit' LiveContainerSwiftUI/Utilities/LCUtilsExtensions.swift
           grep -q 'stikdebug://enable-jit' LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
           grep -q 'bookmarkDataWithOptions' MultitaskSupport/AppSceneViewController.m

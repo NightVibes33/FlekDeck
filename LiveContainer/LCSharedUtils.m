@@ -167,6 +167,8 @@ extern NSBundle *lcMainBundle;
     if (!self.certificatePassword) {
         if (!access(tsPath.UTF8String, F_OK)) {
             urlScheme = @"apple-magnifier://enable-jit?bundle-id=%@";
+        } else if ([application canOpenURL:[NSURL URLWithString:@"stikdebug://"]]) {
+            urlScheme = @"stikdebug://enable-jit?bundle-id=%@";
         } else if ([application canOpenURL:[NSURL URLWithString:@"stikjit://"]]) {
             urlScheme = @"stikjit://enable-jit?bundle-id=%@";
         } else if ([application canOpenURL:[NSURL URLWithString:@"sidestore://"]]) {

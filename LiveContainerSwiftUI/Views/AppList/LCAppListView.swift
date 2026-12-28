@@ -2322,7 +2322,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             return app.appInfo.urlSchemes().contains("stosdebug") &&
                             (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
                         }) {
-                            if var url = URL(string: "stosdebug://enableJIT?bundleId=\(Bundle.main.bundleIdentifier!)&appName=\(appName)&pid=\(pid)&relaunchApp=false& forcePID=true\(encoded)") {
+                            if var url = URL(string: "stosdebug://enableJIT?bundleId=\(Bundle.main.bundleIdentifier!)&appName=\(appName)&pid=\(pid)&relaunchApp=false&forcePID=true\(encoded)") {
                                 Task { await openWebView(urlString: url.absoluteString) }
                             }
                         } else {
@@ -2338,23 +2338,47 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     return
                 }
                 
-                let encoded = encodedData.map { "&script-data=\($0)" } ?? ""
-                if let url = URL(string: "stikjit://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)&pid=\(pid)\(encoded)") {
-                    if jitEnabler == .StikJITLC {
-                        if let app = sharedModel.apps.first(where: { app in
-                            return app.appInfo.urlSchemes().contains("stikjit") &&
-                            (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
-                        }) {
-                            Task { await openWebView(urlString: url.absoluteString) }
-                        } else {
-                            errorInfo = "StikDebug is not found. Please install it first and switch it to shared app."
-                            errorShow = true
-                            return
-                        }
+                guard let bundleID = Bundle.main.bundleIdentifier else {
+                    errorInfo = "Unable to determine FlekDeck's bundle identifier for StikDebug."
+                    errorShow = true
+                    return
+                }
+                var request = URLComponents()
+                request.scheme = "stikdebug"
+                request.host = "enable-jit"
+                request.queryItems = [
+                    URLQueryItem(name: "bundle-id", value: bundleID),
+                    URLQueryItem(name: "pid", value: String(pid))
+                ]
+                if let script, !script.isEmpty {
+                    request.queryItems?.append(URLQueryItem(name: "script-data", value: script))
+                }
+                guard let url = request.url else {
+                    errorInfo = "Unable to build the StikDebug JIT request."
+                    errorShow = true
+                    return
+                }
+                if jitEnabler == .StikJITLC {
+                    if let app = sharedModel.apps.first(where: { app in
+                        (app.appInfo.urlSchemes().contains("stikdebug") || app.appInfo.urlSchemes().contains("stikjit")) &&
+                        (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
+                    }) {
+                        Task { await openWebView(urlString: url.absoluteString) }
                     } else {
-                        UIApplication.shared.open(url)
+                        errorInfo = "StikDebug is not found. Please install it first and switch it to shared app."
+                        errorShow = true
+                        return
+                    }
+                } else {
+                    Task { @MainActor in
+                        let opened = await UIApplication.shared.open(url)
+                        if !opened {
+                            self.errorInfo = "Unable to open StikDebug. Install or update StikDebug, then try again."
+                            self.errorShow = true
+                        }
                     }
                 }
+
             }
         }
     }

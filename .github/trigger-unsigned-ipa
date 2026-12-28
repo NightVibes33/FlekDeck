@@ -1,2 +1,2 @@
-trigger: clean-shell-updates-ipa-20261227
-reason: build the unsigned IPA for temp/clean-shell-updates after completing credits and signing updates
+trigger: jit-tiktok-parallel-fix-20261227
+reason: build clean-shell IPA after canonical StikDebug JIT routing and TikTok Parallel viewport repair

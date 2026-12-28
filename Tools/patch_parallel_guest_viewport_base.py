@@ -109,11 +109,22 @@ static void LCTikTokClampRootController(id object) {
 
     CGRect seed = LCParallelSeededViewportBounds();
     CGRect frame = view.frame;
-    if(ABS(frame.size.width - seed.size.width) <= 0.5 &&
-       ABS(frame.size.height - seed.size.height) <= 0.5) return;
+    CGRect bounds = view.bounds;
+    BOOL frameChanged = ABS(frame.size.width - seed.size.width) > 0.5 ||
+                        ABS(frame.size.height - seed.size.height) > 0.5;
+    BOOL boundsChanged = ABS(bounds.size.width - seed.size.width) > 0.5 ||
+                         ABS(bounds.size.height - seed.size.height) > 0.5;
+    if(!frameChanged && !boundsChanged) return;
 
-    frame.size = seed.size;
-    view.frame = frame;
+    if(frameChanged) {
+        frame.size = seed.size;
+        view.frame = frame;
+    }
+    if(boundsChanged) {
+        bounds.size = seed.size;
+        view.bounds = bounds;
+    }
+    [view setNeedsLayout];
 }
 
 static void LCTikTokTabControllerWillLayout(id object, SEL selector) {
@@ -123,6 +134,7 @@ static void LCTikTokTabControllerWillLayout(id object, SEL selector) {
     if(LCTikTokOriginalTabControllerWillLayout) {
         ((void (*)(id, SEL))LCTikTokOriginalTabControllerWillLayout)(object, selector);
     }
+    LCTikTokClampRootController(object);
 }
 
 static void LCTikTokAnchorTabBar(id object) {

@@ -88,16 +88,96 @@ p.write_text(s)
 # ---------------------------------------------------------------------------
 p = Path("LiveContainerSwiftUI/Utilities/LCUtilsExtensions.swift")
 s = p.read_text()
-old_host = '''            var launchURLStr = "stikjit://enable-jit?bundle-id=\\(Bundle.main.bundleIdentifier!)"\n'''
-new_host = '''            var launchURLStr = "stikdebug://enable-jit?bundle-id=\\(Bundle.main.bundleIdentifier!)&pid=\\(ProcessInfo.processInfo.processIdentifier)"\n'''
-if old_host not in s:
-    raise SystemExit("LCUtilsExtensions StikDebug host URL anchor not found")
-s = s.replace(old_host, new_host, 1)
+host_marker = '''        } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC {
+'''
+side_store_marker = '''        } else if jitEnabler == .SideStore {
+'''
+new_stik_branch = r'''        } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC {
+            guard let bundleID = Bundle.main.bundleIdentifier else {
+                onServerMessage?("Unable to determine FlekDeck's bundle identifier for StikDebug.")
+                return false
+            }
 
-# New StikDebug advertises stikdebug://. Keep accepting the old stikjit:// scheme
-# when StikDebug itself is being hosted as a guest for the LC-to-LC mode.
-s = s.replace('''                            if let scheme = scheme as? String, scheme == "stikjit" {\n''',
-              '''                            if let scheme = scheme as? String, scheme == "stikdebug" || scheme == "stikjit" {\n''')
+            var request = URLComponents()
+            request.scheme = "stikdebug"
+            request.host = "enable-jit"
+            request.queryItems = [
+                URLQueryItem(name: "bundle-id", value: bundleID),
+                URLQueryItem(name: "pid", value: String(ProcessInfo.processInfo.processIdentifier))
+            ]
+            if let script, !script.isEmpty {
+                request.queryItems?.append(URLQueryItem(name: "script-data", value: script))
+            }
+            guard let directURL = request.url else {
+                onServerMessage?("Unable to build the StikDebug JIT request.")
+                return false
+            }
+
+            if jitEnabler == .StikJITLC {
+                let encodedURL = Data(directURL.absoluteString.utf8).base64EncodedString()
+
+                var appToLaunch: LCAppModel?
+                // Find an app that can respond to the current StikDebug scheme.
+                appLoop:
+                for app in DataManager.shared.model.apps {
+                    if let schemes = app.appInfo.urlSchemes(),
+                       (schemes.contains("stikdebug") || schemes.contains("stikjit")) {
+                        appToLaunch = app
+                        break appLoop
+                    }
+                }
+                guard let appToLaunch else {
+                    onServerMessage?("StikDebug is not installed in LiveContainer.")
+                    return false
+                }
+
+                if !appToLaunch.uiIsShared {
+                    onServerMessage?("StikDebug is installed in LiveContainer, but is not a shared app. Convert it to a shared app to continue.")
+                    return false
+                }
+                var freeScheme = LCSharedUtils.getContainerUsingLCScheme(withFolderName: appToLaunch.uiDefaultDataFolder)
+                if freeScheme == nil {
+                    forEachInstalledLC(isFree: true) { scheme, shouldBreak in
+                        freeScheme = scheme
+                        shouldBreak = true
+                    }
+                }
+                guard let freeScheme else {
+                    onServerMessage?("No free LiveContainer is available. Please either: \\n(1)close one, \\n(2)install a new one, \\n(3)choose another method to enable JIT.")
+                    return false
+                }
+
+                var extensionURL = URLComponents()
+                extensionURL.scheme = freeScheme
+                extensionURL.host = "open-url"
+                extensionURL.queryItems = [URLQueryItem(name: "url", value: encodedURL)]
+                guard let launchURL = extensionURL.url else {
+                    onServerMessage?("Unable to build the LiveContainer StikDebug handoff.")
+                    return false
+                }
+                LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
+                LCUtils.appGroupUserDefault.set(appToLaunch.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
+                LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
+                onServerMessage?("JIT acquisition will continue in another LiveContainer.")
+                let opened = await UIApplication.shared.open(launchURL)
+                if !opened {
+                    onServerMessage?("Unable to open the LiveContainer StikDebug handoff.")
+                }
+            } else {
+                onServerMessage?("JIT acquisition will continue in StikDebug.")
+                let opened = await UIApplication.shared.open(directURL)
+                if !opened {
+                    onServerMessage?("Unable to open StikDebug. Install or update StikDebug, then try again.")
+                }
+            }
+        }
+'''
+if host_marker in s:
+    host_start = s.index(host_marker)
+    host_end = s.index(side_store_marker, host_start + len(host_marker))
+    s = s[:host_start] + new_stik_branch + s[host_end:]
+elif 'request.scheme = "stikdebug"' not in s:
+    raise SystemExit("LCUtilsExtensions StikDebug host URL anchor not found")
 p.write_text(s)
 
 # ---------------------------------------------------------------------------
@@ -105,13 +185,18 @@ p.write_text(s)
 # ---------------------------------------------------------------------------
 p = Path("LiveContainerSwiftUI/Views/AppList/LCAppListView.swift")
 s = p.read_text()
-old_pid_url = '''                if let url = URL(string: "stikjit://enable-jit?bundle-id=\\(Bundle.main.bundleIdentifier!)&pid=\\(pid)\\(encoded)") {\n'''
-new_pid_url = '''                if let url = URL(string: "stikdebug://enable-jit?bundle-id=\\(Bundle.main.bundleIdentifier!)&pid=\\(pid)\\(encoded)") {\n'''
-if old_pid_url not in s:
+pid_marker = '''                if let url = URL(string: "stikjit://enable-jit?bundle-id=
+'''
+new_pid_marker = '''                if let url = URL(string: "stikdebug://enable-jit?bundle-id=
+'''
+if pid_marker in s:
+    s = s.replace(pid_marker, new_pid_marker, 1)
+elif 'request.scheme = "stikdebug"' not in s:
     raise SystemExit("LCAppListView StikDebug PID URL anchor not found")
-s = s.replace(old_pid_url, new_pid_url, 1)
-s = s.replace('''                            return app.appInfo.urlSchemes().contains("stikjit") &&\n''',
-              '''                            return (app.appInfo.urlSchemes().contains("stikdebug") || app.appInfo.urlSchemes().contains("stikjit")) &&\n''')
+s = s.replace('''                            return app.appInfo.urlSchemes().contains("stikjit") &&
+''',
+              '''                            return (app.appInfo.urlSchemes().contains("stikdebug") || app.appInfo.urlSchemes().contains("stikjit")) &&
+''')
 p.write_text(s)
 
 # ---------------------------------------------------------------------------
