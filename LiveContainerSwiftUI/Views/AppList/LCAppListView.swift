@@ -691,11 +691,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .modifier(HelpSheetModifier(isPresented: $helpPresent))
         .modifier(CustomSortSheetModifier(isPresented: $customSortViewPresent))
         .onAppear(perform: handleInitialAppearance)
-        .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == .apps, let link else { return }
-            sharedModel.deepLink = nil
-            handleURL(url: link)
-        }
+        .onChange(of: sharedModel.deepLink, perform: handleDeepLinkChange)
         .onDrop(
             of: [.url],
             isTargeted: nil,
@@ -763,6 +759,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         try await installIpaFile(fileURL, item: item)
+    }
+
+    private func handleDeepLinkChange(_ link: URL?) {
+        guard sharedModel.selectedTab == .apps, let link else { return }
+        sharedModel.deepLink = nil
+        handleURL(url: link)
     }
 
     private func handleDroppedURLProviders(_ providers: [NSItemProvider]) -> Bool {
