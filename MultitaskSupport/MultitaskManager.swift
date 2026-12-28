@@ -46,3 +46,21 @@ enum MultitaskMode : Int {
         return usingMultitaskContainers.count > 0
     }
 }
+
+
+// Objective-C compatibility surface for LCUtils.m. Keep this declaration in a
+// file that is already part of the synchronized MultitaskSupport source set.
+@available(iOS 16.0, *)
+extension MultitaskDockManager {
+    @objc(prepareHostWindowForGuestLaunch)
+    public func prepareHostWindowForGuestLaunch() -> UIWindow? {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard let window = keyWindow,
+              window.rootViewController != nil,
+              window.windowScene != nil else {
+            return nil
+        }
+        windowHostingView.frame = window.bounds
+        return window
+    }
+}
