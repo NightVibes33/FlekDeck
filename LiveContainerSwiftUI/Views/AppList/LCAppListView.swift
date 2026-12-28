@@ -10,6 +10,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct JITModalSheetModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let onDismiss: () -> Void
+    let content: AnyView
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented, onDismiss: onDismiss) {
+            self.content
+        }
+    }
+}
+
 private struct WebViewCoverModifier: ViewModifier {
     @Binding var isPresented: Bool
     @Binding var url: URL
@@ -698,14 +710,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         )
         // Download progress is shown on the home app icon (and Installer row),
         // not as a blocking popup.
-        .sheet(isPresented: $jitAlert.show, onDismiss: {
-            jitAlert.close(result: false)
-        }) {
-            JITEnablingModal
-        }
-        .onChange(of: jitAlert.show) { newValue in
-            sharedModel.isJITModalOpen = newValue
-        }
+        .modifier(JITModalSheetModifier(
+            isPresented: $jitAlert.show,
+            onDismiss: dismissJITModal,
+            content: AnyView(JITEnablingModal)
+        ))
+        .onChange(of: jitAlert.show, perform: updateJITModalState)
         .modifier(WebViewCoverModifier(
             isPresented: $webViewOpened,
             url: $webViewURL,
@@ -784,6 +794,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         try await installIpaFile(fileURL, item: item)
+    }
+
+    private func dismissJITModal() {
+        jitAlert.close(result: false)
+    }
+
+    private func updateJITModalState(_ isPresented: Bool) {
+        sharedModel.isJITModalOpen = isPresented
     }
 
     private func handleWebViewInstall(_ urlString: String) async {
