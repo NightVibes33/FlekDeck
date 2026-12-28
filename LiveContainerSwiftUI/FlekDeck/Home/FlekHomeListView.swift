@@ -25,22 +25,12 @@ struct FlekHomeListView<Menu: View>: View {
     var showsSingleBadge: (LCAppModel) -> Bool = { _ in false }
     @ViewBuilder var contextMenu: (FlekHomeItem) -> Menu
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var draggedItem: FlekHomeItem?
-    @State private var dragStartOrder: [String] = []
-    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
-
-    private func tint(for item: FlekHomeItem) -> Color? {
-        guard dynamicColors, case .installed(let app) = item,
-              let tint = FlekHomeIconTint.color(for: app, dark: darkModeIcon) else { return nil }
-        return Color(uiColor: tint)
-    }
     /// Whether the drag layer is mounted. Set true a beat after entering edit
     /// mode (so the enter animation plays uncovered) and cleared a beat after
     /// exiting — the layer is hidden immediately via opacity, but stays mounted
     /// briefly so its teardown doesn't hitch the exit animation.
     @State private var dragMounted = false
-    @State private var editTransitionGeneration: UInt = 0
 
     /// Installed + default app rows (installing rows and grid placeholders are
     /// handled separately). The same set is used in both modes so each row
@@ -92,28 +82,19 @@ struct FlekHomeListView<Menu: View>: View {
         }
         .ignoresSafeArea(edges: [.top, .bottom])
         }
-        .onAppear { dragMounted = isEditing }
         .onChange(of: isEditing) { editing in
-            editTransitionGeneration &+= 1
-            let generation = editTransitionGeneration
-            if reduceMotion {
-                dragMounted = editing
+            if editing {
+                // Mount the drag layer only after the enter animation plays.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                    if isEditing { dragMounted = true }
+                }
             } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + (editing ? 0.30 : 0.35)) {
-                    guard editTransitionGeneration == generation, isEditing == editing else { return }
-                    dragMounted = editing
+                // Already hidden via opacity below; keep it mounted a beat so
+                // its teardown doesn't hitch the exit animation.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    if !isEditing { dragMounted = false }
                 }
             }
-        }
-        .onChange(of: reduceMotion) { enabled in
-            if enabled {
-                editTransitionGeneration &+= 1
-                dragMounted = isEditing
-            }
-        }
-        .onDisappear {
-            editTransitionGeneration &+= 1
-            dragMounted = false
         }
     }
 
@@ -129,7 +110,6 @@ struct FlekHomeListView<Menu: View>: View {
     private func listRow(for item: FlekHomeItem) -> some View {
         FlekAppRow(
             title: title(for: item),
-            iconTint: tint(for: item),
             subtitle: subtitle(for: item),
             isNew: newDot(for: item),
             isShared: sharedMark(for: item),
@@ -142,37 +122,21 @@ struct FlekHomeListView<Menu: View>: View {
         // Animate this row's own layout on the edit toggle (delete button in,
         // content shifting, badge/handle swap). Scoped to the row so the drag
         // overlay's show/hide below is not swept into the same animation.
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isEditing)
+        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: isEditing)
         // Hide the native row when the drag overlay is covering it (or while
         // it is the one being dragged), so the two glass backgrounds never
         // stack and tint the cell — exactly one layer paints the background.
-        .opacity(draggedItem?.id == item.id || (item.isDraggable && dragMounted && isEditing) ? 0 : 1)
+        .opacity(draggedItem?.id == item.id || (dragMounted && isEditing) ? 0 : 1)
         .overlay {
             if dragMounted && item.isDraggable {
                 DraggableView(
                     preview: { editRow(for: item) },
                     dropView: { rowDropPlaceholder() },
                     itemProvider: { item.getItemProvider() },
-                    isBeingDragged: draggedItem?.id == item.id,
-                    onDragWillBegin: {
-                        dragStartOrder = items.map(\.id)
-                        draggedItem = item
-                    },
+                    onDragWillBegin: { draggedItem = item },
                     onDragWillEnd: {
                         draggedItem = nil
-                        let changed = !dragStartOrder.isEmpty && dragStartOrder != items.map(\.id)
-                        dragStartOrder = []
-                        if changed { onDropCompleted() }
-                    },
-                    onDragCancelled: {
-                        let original = Dictionary(dragStartOrder.enumerated().map { ($0.element, $0.offset) },
-                                                  uniquingKeysWith: { first, _ in first })
-                        var surviving = items.filter { original[$0.id] != nil }
-                            .sorted { (original[$0.id] ?? 0) < (original[$1.id] ?? 0) }.makeIterator()
-                        let restored = items.map { original[$0.id] == nil ? $0 : (surviving.next() ?? $0) }
-                        if restored.map(\.id) != items.map(\.id) { items = restored }
-                        draggedItem = nil
-                        dragStartOrder = []
+                        onDropCompleted()
                     }
                 )
                 .onDrop(of: [UTType.text], delegate: ListReorderDelegate(
@@ -185,7 +149,6 @@ struct FlekHomeListView<Menu: View>: View {
                 // exit (no fade) so the row's morph plays uncovered.
                 .opacity(isEditing ? 1 : 0)
                 .allowsHitTesting(isEditing)
-                .accessibilityHidden(!isEditing)
                 .animation(nil, value: isEditing)
             }
         }
@@ -206,7 +169,6 @@ struct FlekHomeListView<Menu: View>: View {
     private func editRow(for item: FlekHomeItem) -> some View {
         FlekAppRow(
             title: title(for: item),
-            iconTint: tint(for: item),
             subtitle: subtitle(for: item),
             isNew: newDot(for: item),
             isShared: sharedMark(for: item),
@@ -283,7 +245,6 @@ enum FlekHomeListRow {
 struct FlekAppRow<Icon: View>: View {
     @AppStorage(FlekDeckKeys.showAppCardBackgrounds, store: LCUtils.appGroupUserDefault) private var showCardBackgrounds = true
     let title: String
-    var iconTint: Color? = nil
     var subtitle: String?
     var isNew: Bool = false
     var isShared: Bool = false
@@ -301,11 +262,8 @@ struct FlekAppRow<Icon: View>: View {
                         .font(.system(size: 22))
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, Color.red)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: NSLocalizedString("Remove", comment: "Home edit action") + ": " + title))
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
 
@@ -327,15 +285,15 @@ struct FlekAppRow<Icon: View>: View {
                             .foregroundStyle(.secondary)
                     }
                     Text(title)
-                        .font(.body)
+                        .font(.system(size: 17))
                         .foregroundStyle(.primary)
-                        .lineLimit(nil)
+                        .lineLimit(1)
                 }
                 if let subtitle {
                     Text(subtitle)
-                        .font(.footnote)
+                        .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(.secondary)
-                        .lineLimit(nil)
+                        .lineLimit(1)
                 }
             }
 
@@ -350,15 +308,14 @@ struct FlekAppRow<Icon: View>: View {
                 // Same indicator as the grid cell (app launches in single mode),
                 // sitting where the Run pill used to.
                 Image(systemName: "app.dashed")
-                    .font(.footnote)
+                    .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(.secondary)
                     .transition(.opacity)
             }
         }
         .padding(.leading, 8)
         .padding(.trailing, 10)
-        .padding(.vertical, 6)
-        .frame(minHeight: 84)
+        .frame(height: 84)
         .background {
             // The same surface the grid cards fall back to, so a row and a card
             // are one material. `flekGlassCard` is deliberately not used here:
@@ -366,7 +323,6 @@ struct FlekAppRow<Icon: View>: View {
             // opting into that yet.
             if showCardBackgrounds {
                 FlekGlassBackground(cornerRadius: 20, tint: FlekHomeListRow.surfaceTint)
-                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).fill((iconTint ?? .clear).opacity(0.20)))
             }
         }
         .contentShape(Rectangle())
@@ -429,9 +385,9 @@ struct FlekInstallRow: View {
             FlekInstallIcon(state: state, size: 68, corner: 15)
             VStack(alignment: .leading, spacing: 4) {
                 Text(state.name ?? "lc.flek.installing".loc)
-                    .font(.body)
+                    .font(.system(size: 17))
                     .foregroundStyle(.primary)
-                    .lineLimit(nil)
+                    .lineLimit(1)
                 // Progress is shown on the app icon itself (percentage while
                 // downloading, ring while installing), so the text column shows
                 // just the app name — no progress bar or status label.
@@ -440,8 +396,7 @@ struct FlekInstallRow: View {
         }
         .padding(.leading, 8)
         .padding(.trailing, 10)
-        .padding(.vertical, 6)
-        .frame(minHeight: 84)
+        .frame(height: 84)
         .background {
             // The same surface the grid cards fall back to, so a row and a card
             // are one material. `flekGlassCard` is deliberately not used here:

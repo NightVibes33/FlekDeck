@@ -56,7 +56,6 @@ final class LCSpringboardViewController: UIViewController {
     private var longPressGesture: UILongPressGestureRecognizer!
 
     private var currentPage: Int = 0
-    private var scrollRequestGeneration: UInt = 0
 
     /// Set when a page was closed for being empty and the tightened layout
     /// still has to be written back. Flushed as soon as the view has the
@@ -81,7 +80,6 @@ final class LCSpringboardViewController: UIViewController {
             self, selector: #selector(cardBackgroundVisibilityDidChange),
             name: Notification.Name("FlekDeckCardBackgroundVisibilityChanged"),
             object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(cardBackgroundVisibilityDidChange), name: Notification.Name("FlekDeckDynamicColorsChanged"), object: nil)
     }
 
     @objc private func cardBackgroundVisibilityDidChange() {
@@ -120,8 +118,6 @@ final class LCSpringboardViewController: UIViewController {
                         }
                     }
                 }
-            } else {
-                replaceItemsKeepingLayout(pending)
             }
             pendingItems = nil
         }
@@ -137,7 +133,7 @@ final class LCSpringboardViewController: UIViewController {
 
         // The outer CV fills the view, so every icon a page lays out is inside
         // its bounds and receives tap events.
-        let cvHeight = max(view.bounds.height, 0)
+        let cvHeight = view.bounds.height
 
         outerCollectionView.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: cvHeight)
 
@@ -151,24 +147,26 @@ final class LCSpringboardViewController: UIViewController {
         }
 
         // Page control overlays the bottom of the CV.
-        let dotSize = pageControl.size(forNumberOfPages: max(1, pages.count))
-        let controlWidth = min(view.bounds.width, max(44, dotSize.width + 16))
-        pageControl.frame = CGRect(x: (view.bounds.width - controlWidth) / 2,
-                                   y: max(0, cvHeight - 44), width: controlWidth, height: 44)
+        let pageControlTopPadding: CGFloat = 4
+        let pageControlHeight: CGFloat = 10
+        pageControl.frame = CGRect(
+            x: 0,
+            y: cvHeight - pageControlHeight - pageControlTopPadding,
+            width: view.bounds.width,
+            height: pageControlHeight
+        )
         // Recalculate items-per-page; re-paginate if it changed.
         let oldIPP = itemsPerPage
-        // Do not destroy an actively dragged item's page on a layout pass.
-        // Finishing/cancelling the drag schedules another layout.
-        if !dragManager.isDragging { recalculateItemsPerPage() }
+        recalculateItemsPerPage()
         if itemsPerPage != oldIPP && !flatItems.isEmpty {
             if paginateFromFlatItems() { needsEmptyPageSync = true }
-            if isInEditMode && pages.last?.isEmpty != true { pages.append([]) }
-            currentPage = max(0, min(currentPage, pages.count - 1))
             outerCollectionView.reloadData()
             pageControl.numberOfPages = pages.count
-            pageControl.currentPage = currentPage
-            let offset = CGPoint(x: outerCollectionView.bounds.width * CGFloat(currentPage), y: 0)
-            outerCollectionView.setContentOffset(offset, animated: false)
+            // Restore scroll position after re-pagination
+            if currentPage > 0 && currentPage < pages.count {
+                let offset = CGPoint(x: outerCollectionView.bounds.width * CGFloat(currentPage), y: 0)
+                outerCollectionView.setContentOffset(offset, animated: false)
+            }
         }
 
         // A page may have been closed before there was a page size to measure;
@@ -206,7 +204,7 @@ final class LCSpringboardViewController: UIViewController {
         pageControl.hidesForSinglePage = true
         pageControl.isUserInteractionEnabled = true
         pageControl.addTarget(self, action: #selector(pageControlTapped(_:)), for: .valueChanged)
-        // Use an unscaled 44-point target; only the dots draw inside it.
+        pageControl.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
 
         view.addSubview(pageControl)
     }
@@ -282,7 +280,7 @@ final class LCSpringboardViewController: UIViewController {
     /// of the screen and clear of the dock is applied outside the springboard,
     /// so the rows that fit here are the rows the design has room for.
     private func recalculateItemsPerPage() {
-        guard view.bounds.width > 0, view.bounds.height > 0 else { return }
+        guard view.bounds.height > 0 else { return }
         itemsPerPage = LCSpringboardPageCell.itemsPerPage(forPageSize: view.bounds.size)
     }
 
@@ -310,7 +308,6 @@ final class LCSpringboardViewController: UIViewController {
     /// through `rebuildOrderedHomeItems` and `paginateFromFlatItems`.
     func syncPagesToSwiftUI() {
         flatItems = flatItemsPreservingPageBoundaries()
-        pendingItems = nil
         // Save page sizes matching the padded flat layout.
         // Non-last pages are padded to itemsPerPage (just like the flat
         // array), so paginateFromFlatItems splits items at the right
@@ -324,7 +321,9 @@ final class LCSpringboardViewController: UIViewController {
             }
         }
         while sizes.last == 0 { sizes.removeLast() }
-        LCUtils.appGroupUserDefault.set(sizes, forKey: FlekDeckKeys.homeScreenPageSizes)
+        if !sizes.isEmpty {
+            LCUtils.appGroupUserDefault.set(sizes, forKey: FlekDeckKeys.homeScreenPageSizes)
+        }
         onReorder?(flatItems)
     }
 
@@ -351,16 +350,10 @@ final class LCSpringboardViewController: UIViewController {
         var offset = 0
 
         if let sizes = storedSizes, !sizes.isEmpty {
-            for size in sizes where size > 0 && offset < flatItems.count {
+            for size in sizes where offset < flatItems.count {
                 let count = min(size, flatItems.count - offset)
-                let end = offset + count
-                // An old page may have been stored in a larger window.
-                // Split that whole page, not just its visible cells.
-                while offset < end {
-                    let next = offset + min(itemsPerPage, end - offset)
-                    newPages.append(Array(flatItems[offset..<next]))
-                    offset = next
-                }
+                newPages.append(Array(flatItems[offset..<(offset + count)]))
+                offset += count
             }
 
             // Fill the last page up to itemsPerPage before creating new pages.
@@ -443,14 +436,10 @@ final class LCSpringboardViewController: UIViewController {
     /// drew. Deferred by a turn either way — the caller is usually inside a
     /// SwiftUI update or a layout pass, and the sync writes to a binding.
     private func flushEmptyPageSyncIfNeeded() {
-        guard needsEmptyPageSync, view.bounds.width > 0, view.bounds.height > 0, !dragManager.isDragging else { return }
+        guard needsEmptyPageSync, view.bounds.height > 0, !dragManager.isDragging else { return }
         needsEmptyPageSync = false
-        // Only a persisted layout with actual padding can be tightened here.
-        // Ordinary sorting/layout refresh is not a manual reorder.
-        let originalIDs = flatItems.map(\.id)
-        guard flatItems.contains(where: \.isPlaceholder) else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.dragManager.isDragging, self.flatItems.map(\.id) == originalIDs else { return }
+            guard let self, !self.dragManager.isDragging else { return }
             self.syncPagesToSwiftUI()
         }
     }
@@ -459,14 +448,7 @@ final class LCSpringboardViewController: UIViewController {
     /// Called once the dropped icon has settled, so nothing moves out from
     /// under the slide-back animation.
     func collapseEmptyPagesAfterDrag() {
-        guard !dragManager.isDragging else { return }
-        let closed = removeEmptyPages()
-        // Once the drop target itself is populated, add a new trailing empty
-        // page for subsequent drags, even if no older page was closed.
-        let needsTrailingPage = isInEditMode && pages.last?.isEmpty != true
-        if needsTrailingPage { pages.append([]) }
-        guard closed || needsTrailingPage else { return }
-        currentPage = max(0, min(currentPage, pages.count - 1))
+        guard !dragManager.isDragging, removeEmptyPages() else { return }
 
         outerCollectionView.reloadData()
         // The emptied page is behind the user — the drag scrolled them off it
@@ -477,15 +459,13 @@ final class LCSpringboardViewController: UIViewController {
         pageControl.numberOfPages = pages.count
         pageControl.currentPage = currentPage
 
-        // A new transient drop target is not itself a reorder.
-        if closed { syncPagesToSwiftUI() }
+        syncPagesToSwiftUI()
     }
 
     // MARK: - Editing (matches jSpringBoard's enterEditingMode / leaveEditingMode)
 
     func setEditing(_ editing: Bool, fromDrag: Bool = false) {
         guard editing != isInEditMode else { return }
-        if !editing && dragManager.isDragging { dragManager.cancelDrag() }
         isInEditMode = editing
 
         if editing {
@@ -513,7 +493,7 @@ final class LCSpringboardViewController: UIViewController {
             // Uses reloadData instead of deleteItems to avoid conflicts
             // with ongoing leaveEditingMode animations.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                guard let self, !self.isInEditMode, !self.dragManager.isDragging else { return }
+                guard let self else { return }
 
                 // Editing is over, so the trailing drop target goes too.
                 if self.removeEmptyPages() {
@@ -528,8 +508,9 @@ final class LCSpringboardViewController: UIViewController {
                     self.outerCollectionView.setContentOffset(offset, animated: true)
                 }
 
-                // Exiting edit mode is not a reorder. A completed drag already
-                // persisted the order; avoid turning an automatic sort into Custom.
+                // Always sync page sizes and flat items back to SwiftUI
+                // so page boundaries survive through persistence and rebuild.
+                self.syncPagesToSwiftUI()
             }
         }
 
@@ -554,26 +535,12 @@ final class LCSpringboardViewController: UIViewController {
     /// Applies any pending item changes that were deferred while dragging.
     func applyPendingItemsIfNeeded() {
         guard let pending = pendingItems else { return }
-        pendingItems = nil
-        if flatItems.map(\.id) != pending.map(\.id) {
+        let currentSet = Set(flatItems.map(\.id))
+        let newSet = Set(pending.map(\.id))
+        if currentSet != newSet {
             updateItems(pending)
-        } else {
-            replaceItemsKeepingLayout(pending)
-            refreshVisibleItems()
         }
-    }
-
-    /// A replacement may preserve the tile ID but swap its model instance.
-    /// Keep offscreen page data and visible cells on the same current model.
-    func replaceItemsKeepingLayout(_ items: [FlekHomeItem]) {
-        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        flatItems = items
-        for index in pages.indices {
-            pages[index] = pages[index].map { byID[$0.id] ?? $0 }
-            if let visible = visiblePageCell(forPage: index) {
-                visible.replaceItemsKeepingLayout(pages[index])
-            }
-        }
+        pendingItems = nil
     }
 
     // MARK: - Install state update
@@ -601,7 +568,6 @@ final class LCSpringboardViewController: UIViewController {
         var refreshed = false
         for cell in outerCollectionView.visibleCells {
             guard let pageCell = cell as? LCSpringboardPageCell else { continue }
-            pageCell.darkModeIcon = darkModeIcon
             pageCell.refreshVisibleCells()
             refreshed = true
         }
@@ -609,16 +575,6 @@ final class LCSpringboardViewController: UIViewController {
     }
 
     // MARK: - Scroll to page
-
-    func scheduleScrollToPage(_ page: Int) {
-        scrollRequestGeneration &+= 1
-        let generation = scrollRequestGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self, generation == self.scrollRequestGeneration,
-                  !self.dragManager.isDragging else { return }
-            self.scrollToPage(page)
-        }
-    }
 
     func scrollToPage(_ page: Int, animated: Bool = true) {
         guard page >= 0 && page < pages.count else { return }
@@ -632,9 +588,32 @@ final class LCSpringboardViewController: UIViewController {
     /// sizes and filling the last page up to `itemsPerPage` — matching
     /// `paginateFromFlatItems()` exactly.
     func pageForFlatIndex(_ index: Int) -> Int {
-        guard flatItems.indices.contains(index), !pages.isEmpty else { return 0 }
-        let id = flatItems[index].id
-        return pages.firstIndex(where: { page in page.contains { $0.id == id } }) ?? 0
+        guard itemsPerPage > 0 else { return 0 }
+
+        let sizes = LCUtils.appGroupUserDefault.array(
+            forKey: FlekDeckKeys.homeScreenPageSizes
+        ) as? [Int] ?? []
+
+        if !sizes.isEmpty {
+            var offset = 0
+            for (page, size) in sizes.enumerated() {
+                offset += size
+                if index < offset { return page }
+            }
+            // Beyond stored sizes: the last page can still hold items
+            // up to itemsPerPage (mirroring paginateFromFlatItems).
+            let lastPageSize = sizes.last ?? 0
+            let room = max(0, itemsPerPage - lastPageSize)
+            let beyondStored = index - offset
+            if beyondStored < room {
+                return sizes.count - 1
+            }
+            // Truly new pages beyond the last stored page's capacity
+            let beyondLastPage = beyondStored - room
+            return sizes.count + beyondLastPage / itemsPerPage
+        }
+
+        return index / itemsPerPage
     }
 
     // MARK: - Helpers
@@ -742,8 +721,7 @@ extension LCSpringboardViewController: UICollectionViewDataSource {
 extension LCSpringboardViewController: UICollectionViewDelegate {
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        guard let pageCell = cell as? LCSpringboardPageCell,
-              pages.indices.contains(indexPath.item) else { return }
+        guard let pageCell = cell as? LCSpringboardPageCell else { return }
 
         // If a drag is in progress and needs to adopt this page
         dragManager.adoptDragOnVisiblePage(pageCell, pageIndex: indexPath.item)
@@ -780,12 +758,6 @@ extension LCSpringboardViewController: UIScrollViewDelegate {
         if page != currentPage && page >= 0 && page < pages.count {
             currentPage = page
             pageControl.currentPage = page
-        }
-    }
-
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        if scrollView === outerCollectionView {
-            dragManager.finishPendingPageScroll()
         }
     }
 }

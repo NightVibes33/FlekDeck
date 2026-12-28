@@ -11,7 +11,7 @@ private enum LCStorageSummaryCategory {
 
 private struct LCStorageSummaryDisplayItem: Identifiable {
     let category: LCStorageSummaryCategory
-    let size: Int64?
+    let size: Int64
 
     var id: LCStorageSummaryCategory { category }
 
@@ -53,14 +53,12 @@ private struct LCStorageSummaryDisplayItem: Identifiable {
 private struct LCStorageSummaryBarView: View {
     let items: [LCStorageSummaryDisplayItem]
 
-    private var totalSize: Int64? {
-        let values = items.compactMap(\.size)
-        guard values.count == items.count else { return nil }
-        return values.reduce(0, +)
+    private var totalSize: Int64 {
+        items.reduce(0) { $0 + $1.size }
     }
 
     var body: some View {
-        if let totalSize, totalSize > 0 {
+        if totalSize > 0 {
             GeometryReader { geometry in
                 HStack(spacing: 2) {
                     ForEach(items) { item in
@@ -77,14 +75,13 @@ private struct LCStorageSummaryBarView: View {
     }
 
     private func segmentWidth(for item: LCStorageSummaryDisplayItem, totalWidth: CGFloat) -> CGFloat {
-        guard let totalSize, totalSize > 0 else { return 0 }
+        guard totalSize > 0 else { return 0 }
 
         let spacing: CGFloat = 2
         let totalSpacing = max(0, CGFloat(items.count - 1) * spacing)
         let availableWidth = max(0, totalWidth - totalSpacing)
 
-        guard let itemSize = item.size else { return 0 }
-        return max(0, availableWidth * CGFloat(itemSize) / CGFloat(totalSize))
+        return max(0, availableWidth * CGFloat(item.size) / CGFloat(totalSize))
     }
 }
 
@@ -105,11 +102,8 @@ struct LCStorageSummarySection: View {
                     }
                 }
 
-                if let breakdown, hasConsistentTotals(breakdown) {
-                    Text("lc.storage.measuredSubtotal".loc)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(storageMeasurementLabel(breakdown.totalSize))
+                if let breakdown {
+                    Text(formatStorageSize(breakdown.totalSize))
                         .font(.title2)
                         .fontWeight(.semibold)
                 }
@@ -122,36 +116,17 @@ struct LCStorageSummarySection: View {
 
                 if let breakdown {
                     let displayItems = self.displayItems
-                    let consistent = hasConsistentTotals(breakdown)
-                                let graphItems = displayItems.filter { ($0.size ?? 0) > 0 }
 
-                    if !consistent {
-                        Text("lc.storage.inconsistentTotals".loc)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    if hasUnmeasuredBundle(breakdown) {
-                        Text("lc.storage.partialMeasurement".loc)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    // The scanner cannot certify that a zero result represents an
-                    // empty folder rather than an unavailable measurement.
-                    Text("lc.storage.measurementCaveat".loc)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    if consistent && !graphItems.isEmpty {
-                        LCStorageSummaryBarView(items: graphItems)
+                    if !displayItems.isEmpty {
+                        LCStorageSummaryBarView(items: displayItems)
                             .padding(.top, 2)
                     }
 
-                    // Show every category, including ambiguous zero values. A
-                    // contradictory residual is unavailable, never a fabricated zero.
+                    // Keep the larger category set flattened into one settings-style summary so total-first scanning still works.
                     VStack(spacing: 0) {
+                        // Hide zero-sized categories to keep the expanded summary readable even with the larger category set.
                         ForEach(displayItems) { item in
-                            let value: Int64? = item.category == .other && !consistent ? nil : item.size
-                            storageRow(title: item.title, size: value, color: item.color)
+                            storageRow(title: item.title, size: item.size, color: item.color)
                         }
                     }
                     .padding(.top, 4)
@@ -161,45 +136,73 @@ struct LCStorageSummarySection: View {
         }
     }
 
-    private func hasConsistentTotals(_ snapshot: LCStorageBreakdown) -> Bool {
-        guard let appBundleSize = snapshot.appBundleSize,
-              let otherSize = snapshot.otherSize,
-              let totalSize = snapshot.totalSize else { return false }
-        var sum: Int64 = 0
-        for value in [appBundleSize, snapshot.containersSize,
-                      snapshot.temporaryFilesSize, snapshot.appGroupSize,
-                      snapshot.tweaksSize, otherSize] {
-            guard value >= 0 else { return false }
-            let result = sum.addingReportingOverflow(value)
-            guard !result.overflow else { return false }
-            sum = result.partialValue
-        }
-        return totalSize == sum
-    }
-
-    private func hasUnmeasuredBundle(_ snapshot: LCStorageBreakdown) -> Bool {
-        snapshot.appItems.contains {
-            $0.bundleSize == nil && !($0.appModel.appInfo is BuiltInSideStoreAppInfo)
-        }
-    }
-
     private var displayItems: [LCStorageSummaryDisplayItem] {
         guard let breakdown else {
             return []
         }
 
-        return [
-            LCStorageSummaryDisplayItem(category: .appBundle, size: breakdown.appBundleSize),
-            LCStorageSummaryDisplayItem(category: .containers, size: breakdown.containersSize),
-            LCStorageSummaryDisplayItem(category: .temporaryFiles, size: breakdown.temporaryFilesSize),
-            LCStorageSummaryDisplayItem(category: .appGroup, size: breakdown.appGroupSize),
-            LCStorageSummaryDisplayItem(category: .tweaks, size: breakdown.tweaksSize),
-            LCStorageSummaryDisplayItem(category: .other, size: breakdown.otherSize)
-        ]
+        var items: [LCStorageSummaryDisplayItem] = []
+
+        if breakdown.appBundleSize > 0 {
+            items.append(
+                LCStorageSummaryDisplayItem(
+                    category: .appBundle,
+                    size: breakdown.appBundleSize
+                )
+            )
+        }
+
+        if breakdown.containersSize > 0 {
+            items.append(
+                LCStorageSummaryDisplayItem(
+                    category: .containers,
+                    size: breakdown.containersSize
+                )
+            )
+        }
+
+        if breakdown.temporaryFilesSize > 0 {
+            items.append(
+                LCStorageSummaryDisplayItem(
+                    category: .temporaryFiles,
+                    size: breakdown.temporaryFilesSize
+                )
+            )
+        }
+
+        if breakdown.appGroupSize > 0 {
+            items.append(
+                LCStorageSummaryDisplayItem(
+                    category: .appGroup,
+                    size: breakdown.appGroupSize
+                )
+            )
+        }
+
+        if breakdown.tweaksSize > 0 {
+            items.append(
+                LCStorageSummaryDisplayItem(
+                    category: .tweaks,
+                    size: breakdown.tweaksSize
+                )
+            )
+        }
+
+        // Treat Other as the residual bucket now that more explicit categories are broken out above.
+        if breakdown.otherSize > 0 {
+            items.append(
+                LCStorageSummaryDisplayItem(
+                    category: .other,
+                    size: breakdown.otherSize
+                )
+            )
+        }
+
+        return items
     }
 
     @ViewBuilder
-    private func storageRow(title: String, size: Int64?, color: Color?) -> some View {
+    private func storageRow(title: String, size: Int64, color: Color?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             HStack(spacing: 8) {
                 Circle()
@@ -213,42 +216,12 @@ struct LCStorageSummarySection: View {
 
             Spacer(minLength: 12)
 
-            Text(storageMeasurementLabel(size))
+            Text(formatStorageSize(size))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
         }
         .padding(.vertical, 4)
     }
-}
-
-// The scanner constructs fresh UUIDs on every pass. Identify presentation rows
-// by their catalog identity instead, so an open disclosure is not replaced.
-private struct StorageRowID: Hashable {
-    let fields: [String]
-    let occurrence: Int
-}
-
-private struct StableStorageRow<Value>: Identifiable {
-    let id: StorageRowID
-    let value: Value
-}
-
-private func stableStorageRows<Value>(_ values: [Value], key: (Value) -> [String]) -> [StableStorageRow<Value>] {
-    var counts: [[String]: Int] = [:]
-    return values.map { value in
-        let fields = key(value)
-        let ordinal = counts[fields, default: 0]
-        counts[fields] = ordinal + 1
-        return StableStorageRow(id: StorageRowID(fields: fields, occurrence: ordinal), value: value)
-    }
-}
-
-private func storageAppFields(_ item: LCAppStorageItem) -> [String] {
-    let info = item.appModel.appInfo
-    let path = info.relativeBundlePath ?? ""
-    let bundle = info.bundleIdentifier() ?? ""
-    return [info.isShared ? "shared" : "local", path, bundle,
-            path.isEmpty && bundle.isEmpty ? item.appModel.displayName : ""]
 }
 
 struct LCInstalledAppsSection: View {
@@ -268,27 +241,11 @@ struct LCInstalledAppsSection: View {
                 Text("lc.storage.noAppStorageData".loc)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(stableStorageRows(breakdown.appItems.sorted(by: storageAppPrecedes), key: storageAppFields)) { row in
-                    appRow(row.value)
+                ForEach(breakdown.appItems, id: \.id) { appItem in
+                    appRow(appItem)
                 }
             }
         }
-    }
-
-    private func storageAppPrecedes(_ lhs: LCAppStorageItem, _ rhs: LCAppStorageItem) -> Bool {
-        switch (lhs.totalSize, rhs.totalSize) {
-        case let (left?, right?) where left != right:
-            return left > right
-        case (nil, _?):
-            return false
-        case (_?, nil):
-            return true
-        default:
-            break
-        }
-        let nameOrder = lhs.appModel.displayName.localizedCaseInsensitiveCompare(rhs.appModel.displayName)
-        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
-        return storageAppFields(lhs).lexicographicallyPrecedes(storageAppFields(rhs))
     }
 
     private func appRow(_ appItem: LCAppStorageItem) -> some View {
@@ -315,17 +272,10 @@ struct LCInstalledAppsSection: View {
 
                 Spacer()
 
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(storageMeasurementLabel(appItem.totalSize))
-                        .multilineTextAlignment(.trailing)
-                    if appItem.bundleSize == nil && !(appItem.appModel.appInfo is BuiltInSideStoreAppInfo) {
-                        Text("lc.storage.measuredSubtotal".loc)
-                            .font(.caption)
-                            .multilineTextAlignment(.trailing)
-                    }
-                }
-                .foregroundStyle(.secondary)
-                .layoutPriority(1)
+                Text(formatStorageSize(appItem.totalSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -378,17 +328,19 @@ private struct LCAppStorageDetailView: View {
             Section {
                 LCAppStorageSummaryHeaderView(appItem: appItem)
 
-                HStack(spacing: 12) {
-                    Text("lc.storage.appBundle".loc)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                if let bundleSize = appItem.bundleSize {
+                    HStack(spacing: 12) {
+                        Text("lc.storage.appBundle".loc)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
-                    Spacer(minLength: 12)
+                        Spacer(minLength: 12)
 
-                    Text(storageMeasurementLabel(appItem.bundleSize))
-                        .strikethrough(appItem.appModel.appInfo is BuiltInSideStoreAppInfo && appItem.bundleSize != nil)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
+                        Text(formatStorageSize(bundleSize))
+                            .strikethrough(appItem.appModel.appInfo is BuiltInSideStoreAppInfo)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 HStack(spacing: 12) {
                     Text("lc.storage.containers".loc)
@@ -397,24 +349,17 @@ private struct LCAppStorageDetailView: View {
 
                     Spacer(minLength: 12)
 
-                    Text(storageMeasurementLabel(appItem.containersSize))
+                    Text(formatStorageSize(appItem.containersSize))
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
+                        .lineLimit(1)
                 }
-                if appItem.bundleSize == nil && !(appItem.appModel.appInfo is BuiltInSideStoreAppInfo) {
-                    Text("lc.storage.partialMeasurement".loc)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Text("lc.storage.measurementCaveat".loc)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+
             }
 
             if !appItem.containerDetails.isEmpty {
                 Section("lc.storage.containers".loc) {
-                    ForEach(stableStorageRows(appItem.containerDetails) { [$0.isExternalContainer ? "external" : "local", $0.name] }) { row in
-                        appContainerRow(row.value)
+                    ForEach(appItem.containerDetails, id: \.id) { container in
+                        appContainerRow(container)
                     }
                 }
             }
@@ -433,10 +378,10 @@ private func appContainerRow(_ container: LCAppStorageContainerItem) -> some Vie
 
         Spacer(minLength: 12)
 
-        Text(storageMeasurementLabel(container.size))
+        Text(formatStorageSize(container.size))
             .strikethrough(container.isExternalContainer)
             .foregroundStyle(.secondary)
-            .multilineTextAlignment(.trailing)
+            .lineLimit(1)
     }
     .padding(.vertical, 2)
 }
@@ -448,8 +393,6 @@ private func formatStorageDate(_ date: Date) -> String {
     return formatter.string(from: date)
 }
 
-private func storageMeasurementLabel(_ size: Int64?) -> String {
-    guard let size, size >= 0 else { return "lc.storage.unavailable".loc }
-    guard size > 0 else { return "lc.storage.emptyOrUnavailable".loc }
-    return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+private func formatStorageSize(_ size: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
 }

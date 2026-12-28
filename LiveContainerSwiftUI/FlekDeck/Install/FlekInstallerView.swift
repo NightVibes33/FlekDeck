@@ -37,7 +37,7 @@ struct FlekInstallerView: View {
     @StateObject private var repoSearch = MultiRepoSearchModel()
 
     @State private var repos: [AppRepository] = []
-    @State private var selectedRepoKey: String?
+    @State private var selectedRepoID: UUID?
     @State private var showSources = false
     /// The app whose page is open, if any.
     @State private var detailTarget: DetailTarget?
@@ -198,24 +198,21 @@ struct FlekInstallerView: View {
         .task {
             repoSearch.setup()
             repos = Self.loadRepos()
-            let requestedKey = preselectRepoURL.map(AppRepository.sourceKey)
-            if let requestedKey, let match = repos.first(where: { $0.stableID == requestedKey }) {
-                selectedRepoKey = match.stableID
+            if let repoURL = preselectRepoURL, let match = repos.first(where: { $0.sourceURL == repoURL }) {
+                selectedRepoID = match.id
                 viewModel.repository = Self.source(for: match)
             } else if preselectFlekstore, let flek = repos.first(where: { Self.isFlekstore($0) }) {
-                selectedRepoKey = flek.stableID
+                selectedRepoID = flek.id
                 viewModel.repository = .flekstore
             } else if let sessionURL = Self.sessionSelectedRepoURL,
-                      let match = repos.first(where: { $0.stableID == AppRepository.sourceKey(sessionURL) }) {
-                selectedRepoKey = match.stableID
+                      let match = repos.first(where: { $0.sourceURL == sessionURL }) {
+                // Remember the pick within this app session only.
+                selectedRepoID = match.id
                 viewModel.repository = Self.source(for: match)
-            } else if let saved = repos.first(where: { $0.isSelected }) {
-                selectedRepoKey = saved.stableID
-                viewModel.repository = Self.source(for: saved)
-            } else if let fallback = repos.first(where: { Self.isFlekstore($0) }) ?? repos.first {
-                repos = repos.map { var item = $0; item.isSelected = item.stableID == fallback.stableID; return item }
-                selectedRepoKey = fallback.stableID
-                viewModel.repository = Self.source(for: fallback)
+            } else if let flek = repos.first(where: { Self.isFlekstore($0) }) {
+                // Fresh launch (or nothing to restore): default to FlekSt0re.
+                selectedRepoID = flek.id
+                viewModel.repository = .flekstore
             } else {
                 viewModel.repository = .flekstore
             }
@@ -236,16 +233,10 @@ struct FlekInstallerView: View {
             // AppRepository.id is a fresh UUID on every decode, so reloading
             // from disk renumbers the repos. Re-anchor the selection on the
             // stable sourceURL so the pill highlight survives the reload.
-            let selectedKey = selectedRepoKey
-                ?? repos.first(where: { $0.isSelected })?.stableID
+            let selectedURL = repos.first(where: { $0.id == selectedRepoID })?.sourceURL
             repos = Self.loadRepos()
-            if let selectedKey, let match = repos.first(where: { $0.stableID == selectedKey }) {
-                selectedRepoKey = match.stableID
-            } else if let fallback = repos.first(where: { $0.isSelected })
-                        ?? repos.first(where: { Self.isFlekstore($0) })
-                        ?? repos.first {
-                selectedRepoKey = fallback.stableID
-                Task { await switchTo(fallback) }
+            if let selectedURL, let match = repos.first(where: { $0.sourceURL == selectedURL }) {
+                selectedRepoID = match.id
             }
             // Let the sheet finish dismissing and repos reload before scrolling
             // so the centering animation is actually visible in the pill.
@@ -254,7 +245,7 @@ struct FlekInstallerView: View {
             }
         }) {
             FlekSourcesPopup(repos: $repos) { repo in
-                selectedRepoKey = repo.stableID
+                selectedRepoID = repo.id
                 Task { await switchTo(repo) }
             }
         }
@@ -387,11 +378,11 @@ struct FlekInstallerView: View {
             ZStack(alignment: .trailing) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(repos, id: \.stableID) { repo in
-                            let selected = repo.stableID == selectedRepoKey
+                        ForEach(repos) { repo in
+                            let selected = repo.id == selectedRepoID
                             Button {
                                 withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
-                                    selectedRepoKey = repo.stableID
+                                    selectedRepoID = repo.id
                                 }
                                 Task { await switchTo(repo) }
                             } label: {
@@ -407,10 +398,7 @@ struct FlekInstallerView: View {
                                 .repoChipSelection(selected)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel(Text(repo.name))
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .id(repo.stableID)
+                            .id(repo.id)
                         }
                     }
                     .padding(4)
@@ -442,7 +430,6 @@ struct FlekInstallerView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text("lc.flek.manageSources".loc))
                 // Measure the button's width (invisibly) so the carousel can inset
                 // its trailing edge by exactly this much.
                 .background(
@@ -458,20 +445,20 @@ struct FlekInstallerView: View {
             .shadow(color: .black.opacity(0.15), radius: 4, y: 1)  // tighter contact shadow for contrast over the blur
             // Center the tapped repo (skip while the sources sheet is open so the
             // move plays *after* dismissal instead of behind the sheet).
-            .onChange(of: selectedRepoKey) { id in
+            .onChange(of: selectedRepoID) { id in
                 guard let id, !showSources else { return }
                 centerSelectedRepo(id, proxy: proxy)
             }
             // Fired after the sources sheet closes: replay the shift for a repo
             // chosen from the manage-sources menu.
             .onChange(of: pillRecenterNonce) { _ in
-                guard let id = selectedRepoKey else { return }
+                guard let id = selectedRepoID else { return }
                 centerSelectedRepo(id, proxy: proxy)
             }
         }
     }
 
-    private func centerSelectedRepo(_ id: String, proxy: ScrollViewProxy) {
+    private func centerSelectedRepo(_ id: UUID, proxy: ScrollViewProxy) {
         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
             proxy.scrollTo(id, anchor: .center)
         }
@@ -482,8 +469,8 @@ struct FlekInstallerView: View {
     private var categoryBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                categoryPill("lc.flek.updates".loc, selected: viewModel.selectedCategoryID == nil) { viewModel.selectCategory(nil) }
-                categoryPill("lc.flek.top".loc, selected: viewModel.selectedCategoryID == "downloads") { viewModel.selectCategory("downloads") }
+                categoryPill("Updates", selected: viewModel.selectedCategoryID == nil) { viewModel.selectCategory(nil) }
+                categoryPill("Top", selected: viewModel.selectedCategoryID == "downloads") { viewModel.selectCategory("downloads") }
                 ForEach(viewModel.categories) { cat in
                     categoryPill(cat.name, selected: viewModel.selectedCategoryID == cat.id) { viewModel.selectCategory(cat.id) }
                 }
@@ -506,7 +493,6 @@ struct FlekInstallerView: View {
                 )
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: Content
@@ -524,8 +510,6 @@ struct FlekInstallerView: View {
                 // two simply swapping.
                 .transition(reduceMotion ? .opacity
                             : .opacity.combined(with: .scale(scale: 0.94)))
-        } else if viewModel.hasLoaded && viewModel.apps.isEmpty {
-            emptyCatalogState
         } else {
             ScrollView {
                 LazyVStack(spacing: 8) {
@@ -573,19 +557,6 @@ struct FlekInstallerView: View {
             }
             .refreshable { await refreshCatalog() }
         }
-    }
-
-    private var emptyCatalogState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: FlekSymbol.appGrid)
-                .font(.system(size: 56, weight: .thin))
-                .foregroundStyle(Color(.systemGray3))
-            Text("lc.flek.noResults".loc)
-                .font(.system(size: 20))
-                .foregroundStyle(Color(.label))
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// Shown when the first page couldn't be fetched. Built to the same shape as
@@ -675,7 +646,7 @@ struct FlekInstallerView: View {
                     Image(systemName: FlekSymbol.appGrid)
                         .font(.system(size: 56, weight: .thin))
                         .foregroundStyle(Color(.systemGray3))
-                    Text("lc.flek.noResults".loc)
+                    Text("Nothing found")
                         .font(.system(size: 20))
                         .foregroundStyle(Color(.label))
                 }
@@ -967,10 +938,9 @@ struct FlekInstallerView: View {
 
         // Already on the right source when the page was opened straight onto it;
         // only an installer that was already open has somewhere to move to.
-        if let match = repos.first(where: {
-            $0.stableID == AppRepository.sourceKey(request.repoURL)
-        }), match.stableID != selectedRepoKey {
-            selectedRepoKey = match.stableID
+        if let match = repos.first(where: { $0.sourceURL == request.repoURL }),
+           match.id != selectedRepoID {
+            selectedRepoID = match.id
             await switchTo(match)
         }
         detailTarget = DetailTarget(app: request.app, isFlekstore: request.isFlekstore)
@@ -1006,7 +976,7 @@ struct FlekInstallerView: View {
     private func switchTo(_ repo: AppRepository) async {
         if searchActive { closeSearch() }
         let source = Self.source(for: repo)
-        Self.sessionSelectedRepoURL = repo.stableID
+        Self.sessionSelectedRepoURL = repo.sourceURL
         // Custom repos are pre-fetched to disk; show that cache instantly and
         // refresh in the background instead of flashing an empty loading state.
         var disk: [FSAppModel]? = nil
@@ -1065,18 +1035,7 @@ struct FlekInstallerView: View {
               let decoded = try? JSONDecoder().decode([AppRepository].self, from: data) else {
             return []
         }
-        var seen = Set<String>()
-        var unique = decoded.filter { seen.insert($0.stableID).inserted }
-        var needsSave = unique.count != decoded.count
-        if !unique.contains(where: { $0.isSelected }), !unique.isEmpty {
-            let index = unique.firstIndex(where: { isFlekstore($0) }) ?? unique.startIndex
-            unique[index].isSelected = true
-            needsSave = true
-        }
-        if needsSave, let normalized = try? JSONEncoder().encode(unique) {
-            UserDefaults.standard.set(normalized, forKey: "savedRepositories")
-        }
-        return unique
+        return decoded
     }
 }
 

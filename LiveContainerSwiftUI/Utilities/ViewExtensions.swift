@@ -445,29 +445,6 @@ struct IconImageView: View {
 }
 
 
-/// Covers buttons, interactive dismissal, a replacement error, and presenter teardown.
-private final class LCConfirmationResolution: NSObject, UIAdaptivePresentationControllerDelegate {
-    @MainActor static let pending = NSMapTable<UIViewController, LCConfirmationResolution>.weakToWeakObjects()
-    var selected: Bool?
-    private var continuation: CheckedContinuation<Bool?, Never>?
-
-    init(_ continuation: CheckedContinuation<Bool?, Never>) {
-        self.continuation = continuation
-    }
-
-    func finish(_ value: Bool?) {
-        let pending = continuation
-        continuation = nil
-        pending?.resume(returning: value)
-    }
-
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        finish(selected)
-    }
-
-    deinit { continuation?.resume(returning: selected) }
-}
-
 extension UIViewController {
     func presentConfirmation(
         title: String,
@@ -479,22 +456,21 @@ extension UIViewController {
             return nil
         }
 
-        return await withCheckedContinuation { continuation in
-            let resolution = LCConfirmationResolution(continuation)
-            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            let finish: (Bool) -> Void = { [weak alert] choice in
-                resolution.selected = choice
-                guard let alert, alert.presentingViewController != nil else {
-                    resolution.finish(choice)
-                    return
+        return await withUnsafeContinuation { continuation in
+            let finishConfirmation =  { (result: Bool?, alert: UIAlertController?) in
+                alert?.dismiss(animated: true) {
+                    continuation.resume(returning: result)
                 }
-                alert.dismiss(animated: true) { resolution.finish(choice) }
             }
-            alert.addAction(UIAlertAction(title: confirmTitle, style: .destructive) { _ in finish(true) })
-            alert.addAction(UIAlertAction(title: cancelTitle, style: .cancel) { _ in finish(false) })
-            LCConfirmationResolution.pending.setObject(resolution, forKey: alert)
+            
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: confirmTitle, style: .destructive) { [weak alert] _ in
+                finishConfirmation(true, alert)
+            })
+            alert.addAction(UIAlertAction(title: cancelTitle, style: .cancel) { [weak alert] _ in
+                finishConfirmation(false, alert)
+            })
             present(alert, animated: true)
-            alert.presentationController?.delegate = resolution
         }
     }
 
@@ -516,11 +492,7 @@ extension UIViewController {
         }
 
         if let presentedViewController {
-            let resolution = LCConfirmationResolution.pending.object(forKey: presentedViewController)
-            presentedViewController.dismiss(animated: true) {
-                resolution?.finish(resolution?.selected)
-                presentError()
-            }
+            presentedViewController.dismiss(animated: true, completion: presentError)
         } else {
             presentError()
         }

@@ -38,7 +38,7 @@ struct AppRepositoryListView: View {
                         Button(action: addRepository) {
                             HStack(spacing: 4) {
                                 Image(systemName: "plus.circle.fill")
-                                Text("lc.flek.addSource".loc).fontWeight(.semibold)
+                                Text("Add").fontWeight(.semibold)
                             }
                             .padding(.vertical, 6)
                             .padding(.horizontal, 12)
@@ -53,41 +53,28 @@ struct AppRepositoryListView: View {
                     
                     // MARK: - App list
                     List {
-                        ForEach(repos) { repo in
-                            Button {
-                                if let index = repos.firstIndex(where: { $0.id == repo.id }) {
-                                    select(at: index)
-                                }
-                            } label: {
-                                AppRepositoryRow(repo: repo)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(repo.isSelected ? .isSelected : [])
-                            .deleteDisabled(repo.sourceURL == "Default app catalog")
-                            .moveDisabled(repo.sourceURL == "Default app catalog")
+                        ForEach(repos.indices, id: \.self) { index in
+                            AppRepositoryRow(repo: repos[index])
+                                .contentShape(Rectangle())
+                                .onTapGesture { select(at: index) }
                         }
                         .onDelete { indexSet in
-                            let deletable = indexSet.filter { repos.indices.contains($0) && repos[$0].sourceURL != "Default app catalog" }
+                            let deletable = indexSet.filter { repos[$0].name != "FlekSt0re Lib" }
                             repos.remove(atOffsets: IndexSet(deletable))
-                            if !repos.contains(where: { $0.isSelected }), !repos.isEmpty {
-                                repos[0].isSelected = true
-                                onSelect?(repos[0])
-                            }
                             saveRepos()
                         }
                         .onMove { indices, newOffset in
                             // Prevent moving FlekSt0re
-                            let movingIndices = indices.filter { repos.indices.contains($0) && repos[$0].sourceURL != "Default app catalog" }
+                            let movingIndices = indices.filter { repos[$0].name != "FlekSt0re Lib" }
                             guard !movingIndices.isEmpty else { return }
                             
                             // Compute safe newOffset (cannot move past FlekSt0re)
                             var safeOffset = newOffset
-                            if safeOffset <= repos.firstIndex(where: { $0.sourceURL == "Default app catalog" }) ?? -1 {
+                            if safeOffset <= repos.firstIndex(where: { $0.name == "FlekSt0re Lib" }) ?? -1 {
                                 safeOffset += movingIndices.count
                             }
                             
-                            repos.move(fromOffsets: IndexSet(movingIndices), toOffset: min(max(0, safeOffset), repos.count))
+                            repos.move(fromOffsets: IndexSet(movingIndices), toOffset: safeOffset)
                             saveRepos()
                         }
                     }
@@ -100,7 +87,7 @@ struct AppRepositoryListView: View {
                         ProgressView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .blue))
                             .scaleEffect(1.5)
-                        Text("lc.sources.loading".loc)
+                        Text("Adding repository...")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
@@ -120,13 +107,12 @@ struct AppRepositoryListView: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
-                    .accessibilityLabel(Text("lc.common.close".loc))
                 }
             }
             .onAppear { loadRepos() }
             .environment(\.editMode, $editMode)
-            .alert("lc.common.error".loc, isPresented: $showError) {
-                Button("lc.common.ok".loc, role: .cancel) { }
+            .alert("Repository Error", isPresented: $showError) {
+                Button("OK", role: .cancel) { }
             } message: {
                 Text(errorMessage)
             }
@@ -145,33 +131,55 @@ struct AppRepositoryListView: View {
     }
     // MARK: - Add repository
     private func addRepository() {
-        guard !isLoading else { return }
-        let draft = newRepoURL
-        let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              url.host?.isEmpty == false else { showErrorOnMain("lc.appList.urlInvalidError".loc); return }
-        let key = AppRepository.sourceKey(raw)
-        guard !repos.contains(where: { AppRepository.sourceKey($0.sourceURL) == key }) else {
-            showErrorOnMain(String(localized: "Source already added")); return
-        }
+        let trimmedURL = newRepoURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty, let url = URL(string: trimmedURL) else { return }
+        
         isLoading = true
-        Task { @MainActor in
-            defer { isLoading = false }
+        
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            defer { DispatchQueue.main.async { isLoading = false } }
+            
+            if let error = error {
+                showErrorOnMain("Failed to fetch repository: \(error.localizedDescription)")
+                return
+            }
+            
+            guard let data = data else {
+                showErrorOnMain("No data returned from repository.")
+                return
+            }
+            
             do {
-                let result = try await AppRepository.readManifest(at: url)
-                guard !repos.contains(where: { AppRepository.sourceKey($0.sourceURL) == key }) else {
-                    showErrorOnMain(String(localized: "Source already added")); return
+                // `apps` alone is enough: a source is free to leave out both the
+                // name and the sourceURL, and its catalog still reads — the
+                // name then falls back to the URL's last path component.
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      json["sourceURL"] != nil || json["name"] != nil || json["apps"] != nil else {
+                    showErrorOnMain("Invalid repository format. Only AltStore-style repositories are supported.")
+                    return
                 }
-                repos.append(result)
-                if !repos.contains(where: { $0.isSelected }),
-                   let index = repos.firstIndex(where: { $0.id == result.id }) {
-                    repos[index].isSelected = true
-                    onSelect?(repos[index])
+                
+                let name = json["name"] as? String ?? trimmedURL.components(separatedBy: "/").last ?? "New Repo"
+                let sourceURL = json["sourceURL"] as? String ?? trimmedURL
+                let iconUrl = json["iconURL"] as? String ?? (json["META"] as? [String: Any])?["repoIcon"] as? String ?? "https://via.placeholder.com/40"
+                
+                let newRepo = AppRepository(
+                    name: name,
+                    iconUrl: iconUrl,
+                    sourceURL: sourceURL,
+                    isSelected: false
+                )
+                
+                DispatchQueue.main.async {
+                    repos.append(newRepo)
+                    saveRepos()
+                    newRepoURL = ""
                 }
-                saveRepos()
-                if newRepoURL == draft { newRepoURL = "" }
-            } catch { showErrorOnMain(error.localizedDescription) }
-        }
+                
+            } catch {
+                showErrorOnMain("Failed to parse repository JSON. Only AltStore-style repositories are supported.")
+            }
+        }.resume()
     }
     
     private func showErrorOnMain(_ message: String) {
@@ -198,7 +206,7 @@ struct AppRepositoryListView: View {
     
     private func delete(at offsets: IndexSet) {
         // Filter out Flekstore
-        let filteredOffsets = offsets.filter { repos.indices.contains($0) && repos[$0].sourceURL != "Default app catalog" }
+        let filteredOffsets = offsets.filter { repos[$0].name != "FlekSt0re Lib" }
         repos.remove(atOffsets: IndexSet(filteredOffsets))
         saveRepos()
     }
@@ -217,7 +225,6 @@ struct AppRepositoryRow: View {
                 .scaledToFit()
                 .frame(width: 40, height: 40)
                 .cornerRadius(8)
-                .accessibilityHidden(true)
             
             VStack(alignment: .leading, spacing: 4) {
                 Text(repo.name)
@@ -233,7 +240,6 @@ struct AppRepositoryRow: View {
             if repo.isSelected {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(.blue)
-                    .accessibilityHidden(true)
             }
         }
         .padding(.vertical, 6)

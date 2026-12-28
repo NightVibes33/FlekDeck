@@ -11,10 +11,8 @@ int csops_audittoken(pid_t pid, unsigned int ops, void * useraddr, size_t usersi
 #define CS_DEBUGGED 0x10000000
 int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 void os_unfair_recursive_lock_lock_with_options(void* lock, uint32_t options);
-#if !defined(__IPHONE_OS_VERSION_MAX_ALLOWED) || __IPHONE_OS_VERSION_MAX_ALLOWED < 270000
 void os_unfair_recursive_lock_unlock(void* lock);
 bool os_unfair_recursive_lock_trylock(void* lock);
-#endif
 bool os_unfair_recursive_lock_tryunlock4objc(void* lock);
 
 struct dyld_all_image_infos *_alt_dyld_get_all_image_infos(void);

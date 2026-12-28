@@ -23,12 +23,10 @@ struct FlekWallpaperCollectionView: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 14) {
                     ForEach(FlekWallpaper.collection) { wallpaper in
-                        let isSelected = photoWallpaper.isEmpty && FlekWallpaper.from(descriptor: selectedDescriptor).id == wallpaper.id
+                        let isSelected = photoWallpaper.isEmpty && selectedDescriptor == wallpaper.id
                         Button {
-                            let previousPhoto = photoWallpaper
                             selectedDescriptor = wallpaper.id
                             photoWallpaper = ""
-                            FlekWallpaperStore.retire(previousPhoto)
                             dismiss()
                         } label: {
                             // The tile fixes its own size and the wallpaper fills
@@ -62,8 +60,6 @@ struct FlekWallpaperCollectionView: View {
                                 }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: wallpaper.accessibilityName))
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
                 .padding(16)

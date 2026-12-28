@@ -22,13 +22,11 @@ class FlekstoreAppsListViewModel: ObservableObject {
 
     private static func isAppend(_ old: [FSAppModel], _ new: [FSAppModel]) -> Bool {
         guard !old.isEmpty, new.count > old.count else { return false }
-        return new.count > old.count && Array(new.prefix(old.count)) == old
+        return new[0].id == old[0].id && new[old.count - 1].id == old[old.count - 1].id
     }
 
     @Published var isLoading = false
     @Published var errorMessage: String? = nil
-    /// True only after a request completed successfully, including a valid empty result.
-    @Published private(set) var hasLoaded = false
     @AppStorage("isAdult") private var isAdult: Bool = false
 
     enum RepositorySource: Equatable {
@@ -91,7 +89,6 @@ class FlekstoreAppsListViewModel: ObservableObject {
     private var canLoadMore = true
     private var searchDebounceTask: Task<Void, Never>?
     private var loadGeneration = 0
-    private var loadedPageKeys = Set<String>()
 
     func debounceSearch(_ newQuery: String) {
         searchDebounceTask?.cancel()
@@ -114,9 +111,7 @@ class FlekstoreAppsListViewModel: ObservableObject {
         let generation = loadGeneration
         currentPage = 0
         canLoadMore = true
-        loadedPageKeys.removeAll()
         apps = []
-        hasLoaded = false
         isLoading = false
         await fetchApps(generation: generation)
     }
@@ -131,9 +126,8 @@ class FlekstoreAppsListViewModel: ObservableObject {
             return
         }
         loadGeneration &+= 1
-        let generation = loadGeneration
         isLoading = false
-        await silentRefresh(expecting: repository, generation: generation)
+        await silentRefresh(expecting: repository)
     }
 
     private func fetchApps(generation: Int) async {
@@ -143,81 +137,57 @@ class FlekstoreAppsListViewModel: ObservableObject {
         errorMessage = nil
 
         guard let baseURL = currentEndpoint() else {
-            errorMessage = "lc.flek.invalidRepoURL".loc
+            errorMessage = "Invalid repository URL"
             isLoading = false
             return
         }
 
         do {
+            let data: Data
+
             switch repository {
             case .flekstore:
+                var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+                var queryItems: [URLQueryItem] = []
                 let filterValue = selectedCategoryID ?? "updates"
+
+                queryItems.append(.init(name: "filter", value: filterValue))
+                queryItems.append(.init(name: "page", value: "\(currentPage)"))
+
                 let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                var page = currentPage
-                var finished = false
+                queryItems.append(.init(name: "search", value: trimmed.isEmpty ? "false" : trimmed))
+                components?.queryItems = queryItems
 
-                while generation == loadGeneration && !Task.isCancelled && canLoadMore {
-                    var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-                    components?.queryItems = [
-                        .init(name: "filter", value: filterValue),
-                        .init(name: "page", value: "\(page)"),
-                        .init(name: "search", value: trimmed.isEmpty ? "false" : trimmed)
-                    ]
-                    guard let url = components?.url else { throw URLError(.badURL) }
-                    let requestKey = "\(filterValue)|\(trimmed)|\(page)"
-                    guard loadedPageKeys.insert(requestKey).inserted else {
-                        canLoadMore = false
-                        break
-                    }
-
-                    let (responseData, response) = try await URLSession.shared.data(from: url)
-                    guard let http = response as? HTTPURLResponse,
-                          (200..<300).contains(http.statusCode) else {
-                        throw URLError(.badServerResponse)
-                    }
-                    let decoded = try await Task.detached(priority: .utility) {
-                        try JSONDecoder().decode([FSAppModel].self, from: responseData)
-                    }.value
-                    guard generation == loadGeneration, !Task.isCancelled else { return }
-
-                    currentPage = page + 1
-                    let filtered = isAdult ? decoded : decoded.filter { $0.app_isAdult != 1 }
-                    if !filtered.isEmpty {
-                        apps.append(contentsOf: filtered)
-                        canLoadMore = true
-                        finished = true
-                    } else if decoded.isEmpty {
-                        canLoadMore = false
-                        finished = true
-                    } else {
-                        // A page containing only filtered adult rows is not the
-                        // end of the catalog; advance and try the next page.
-                        page += 1
-                    }
-                    if finished { break }
+                guard let url = components?.url else {
+                    throw URLError(.badURL)
                 }
-                hasLoaded = true
 
-            case .custom(let sourceURL):
-                let (responseData, response) = try await URLSession.shared.data(from: baseURL)
-                guard let http = response as? HTTPURLResponse,
-                      (200..<300).contains(http.statusCode) else {
-                    throw URLError(.badServerResponse)
+                let (responseData, _) = try await URLSession.shared.data(from: url)
+                data = responseData
+                guard generation == loadGeneration else { return }
+
+                let decoded = try JSONDecoder().decode([FSAppModel].self, from: data)
+                let filtered = isAdult ? decoded : decoded.filter { $0.app_isAdult != 1 }
+
+                if filtered.isEmpty {
+                    canLoadMore = false
+                } else {
+                    apps.append(contentsOf: filtered)
+                    currentPage += 1
                 }
-                guard generation == loadGeneration, !Task.isCancelled else { return }
 
-                let mappedApps = try await Task.detached(priority: .utility) {
-                    try Self.decodeCustomRepo(responseData, source: sourceURL)
-                }.value
-                guard generation == loadGeneration, !Task.isCancelled else { return }
+            case .custom:
+                let (responseData, _) = try await URLSession.shared.data(from: baseURL)
+                data = responseData
+                guard generation == loadGeneration else { return }
+
+                let mappedApps = try decodeCustomRepo(data)
                 apps = mappedApps
                 canLoadMore = false
-                hasLoaded = true
             }
         } catch {
-            if generation == loadGeneration && !Task.isCancelled {
+            if generation == loadGeneration {
                 errorMessage = "lc.flek.loadFailed".loc
-                hasLoaded = false
             }
         }
 
@@ -233,7 +203,7 @@ class FlekstoreAppsListViewModel: ObservableObject {
     private func repoCacheKey(_ source: RepositorySource) -> String {
         switch source {
         case .flekstore: return "__flekstore__"
-        case .custom(let url): return AppRepository.sourceKey(url)
+        case .custom(let url): return url
         }
     }
 
@@ -242,29 +212,23 @@ class FlekstoreAppsListViewModel: ObservableObject {
             memoryCache[repoCacheKey(repository)] = apps
         }
 
-        loadGeneration &+= 1
-        let generation = loadGeneration
         repository = source
         searchQuery = ""
         selectedCategoryID = nil
         currentPage = 0
         canLoadMore = true
-        loadedPageKeys.removeAll()
-        hasLoaded = false
 
         if let preloaded = memoryCache[repoCacheKey(source)] ?? diskPreloaded, !preloaded.isEmpty {
             apps = preloaded
-            hasLoaded = true
             isLoading = false
-            await silentRefresh(expecting: source, generation: generation)
+            await silentRefresh(expecting: source)
         } else {
             apps = []
             await fetchApps()
         }
     }
 
-    private func silentRefresh(expecting source: RepositorySource, generation: Int) async {
-        guard generation == loadGeneration else { return }
+    private func silentRefresh(expecting source: RepositorySource) async {
         guard let baseURL = currentEndpoint() else { return }
         do {
             switch source {
@@ -276,34 +240,22 @@ class FlekstoreAppsListViewModel: ObservableObject {
                     .init(name: "search", value: "false")
                 ]
                 guard let url = components?.url else { return }
-                let (data, response) = try await URLSession.shared.data(from: url)
-                guard let http = response as? HTTPURLResponse,
-                      (200..<300).contains(http.statusCode),
-                      repository == source,
-                      generation == loadGeneration else { return }
-                let decoded = try await Task.detached(priority: .utility) {
-                    try JSONDecoder().decode([FSAppModel].self, from: data)
-                }.value
+                let (data, _) = try await URLSession.shared.data(from: url)
+                guard repository == source else { return }
+                let decoded = try JSONDecoder().decode([FSAppModel].self, from: data)
                 let filtered = isAdult ? decoded : decoded.filter { $0.app_isAdult != 1 }
                 apps = filtered
                 currentPage = filtered.isEmpty ? 0 : 1
                 canLoadMore = !filtered.isEmpty
-                memoryCache[repoCacheKey(source)] = filtered
-                hasLoaded = true
+                if !filtered.isEmpty { memoryCache[repoCacheKey(source)] = filtered }
 
             case .custom(let url):
-                let (data, response) = try await URLSession.shared.data(from: baseURL)
-                guard let http = response as? HTTPURLResponse,
-                      (200..<300).contains(http.statusCode),
-                      repository == source,
-                      generation == loadGeneration else { return }
-                let mapped = try await Task.detached(priority: .utility) {
-                    try Self.decodeCustomRepo(data, source: url)
-                }.value
+                let (data, _) = try await URLSession.shared.data(from: baseURL)
+                guard repository == source else { return }
+                let mapped = try decodeCustomRepo(data)
                 apps = mapped
                 canLoadMore = false
                 memoryCache[repoCacheKey(source)] = mapped
-                hasLoaded = true
                 RepoCatalogCache.shared.store(apps: mapped, for: url)
             }
         } catch {
@@ -311,10 +263,28 @@ class FlekstoreAppsListViewModel: ObservableObject {
         }
     }
 
-    nonisolated private static func decodeCustomRepo(_ data: Data, source: String) throws -> [FSAppModel] {
-        // The source-aware hash in the shared decoder remains stable when a
-        // publisher reorders its catalog or inserts a new app.
-        return try FlekCatalogMetadata.decode(data, source: source)
+    private func decodeCustomRepo(_ data: Data) throws -> [FSAppModel] {
+        let response = try JSONDecoder().decode(RepoResponse.self, from: data)
+
+        return response.apps.enumerated().compactMap { index, app in
+            let release = app.versions?.first { $0.downloadURL != nil }
+            guard let installURL = release?.downloadURL ?? app.downloadURL else { return nil }
+
+            return FSAppModel(
+                app_id: index,
+                app_icon: app.iconURL ?? "",
+                app_name: app.name,
+                app_version: release?.absoluteVersion ?? release?.version ?? app.version ?? "Unknown",
+                app_short_description: app.localizedDescription ?? "",
+                app_isAdult: 0,
+                install_url: installURL,
+                app_developer: app.developerName,
+                app_size: release?.size ?? app.size,
+                app_date: release?.date ?? app.versionDate,
+                app_downloads: app.downloads,
+                app_screenshots: app.screenshotURLs.isEmpty ? nil : app.screenshotURLs
+            )
+        }
     }
 
     // MARK: - Download tracking

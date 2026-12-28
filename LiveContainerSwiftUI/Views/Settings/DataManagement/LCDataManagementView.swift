@@ -34,9 +34,9 @@ struct LCDataManagementView : View {
     
     init() {
         _folderPaths = State(initialValue: [
-            LCFolderPath(path: LCPath.docPath, desc: "Private Container".loc),
-            LCFolderPath(path: LCPath.lcGroupDocPath, desc: "App Group Container".loc),
-            LCFolderPath(path: Bundle.main.bundleURL, desc: "FlekDeck Bundle".loc),
+            LCFolderPath(path: LCPath.docPath, desc: "Private Container"),
+            LCFolderPath(path: LCPath.lcGroupDocPath, desc: "App Group Container"),
+            LCFolderPath(path: Bundle.main.bundleURL, desc: "FlekDeck Bundle"),
         ])
     }
     
@@ -207,49 +207,46 @@ struct LCDataManagementView : View {
     }
     
     func cleanUpUnusedFolders() async {
-        var folderNameToAppDict: [String: LCAppModel] = [:]
-        for app in sharedModel.apps + sharedModel.hiddenApps {
+        
+        var folderNameToAppDict : [String:LCAppModel] = [:]
+        for app in sharedModel.apps {
             for container in app.appInfo.containers {
-                folderNameToAppDict[container.folderName] = app
+                folderNameToAppDict[container.folderName] = app;
             }
         }
-
-        let fm = FileManager.default
-        let foldersToDelete = sharedModel.appDataFolderNames.filter { name in
-            guard folderNameToAppDict[name] == nil else { return false }
-            let url = LCPath.dataPath.appendingPathComponent(name)
-            guard fm.fileExists(atPath: url.path) else { return false }
-            guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey]) else { return false }
-            return values.isDirectory == true
+        for app in sharedModel.hiddenApps {
+            for container in app.appInfo.containers {
+                folderNameToAppDict[container.folderName] = app;
+            }
+        }
+        
+        var foldersToDelete : [String]  = []
+        for appDataFolderName in sharedModel.appDataFolderNames {
+            if folderNameToAppDict[appDataFolderName] == nil {
+                foldersToDelete.append(appDataFolderName)
+            }
         }
         folderRemoveCount = foldersToDelete.count
-
+        
         guard let result = await appFolderRemovalAlert.open(), result else {
             return
         }
-
-        var removed = 0
-        var failed = 0
-        for folder in foldersToDelete {
-            do {
+        do {
+            let fm = FileManager()
+            for folder in foldersToDelete {
                 try fm.removeItem(at: LCPath.dataPath.appendingPathComponent(folder))
                 LCUtils.removeAppKeychain(dataUUID: folder)
-                sharedModel.appDataFolderNames.removeAll { $0 == folder }
-                removed += 1
-            } catch {
-                failed += 1
+                sharedModel.appDataFolderNames.removeAll(where: { s in
+                    return s == folder
+                })
             }
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
         }
-
-        if removed == 0 && failed == 0 {
-            successInfo = "lc.settings.noDataFolderToClean".loc
-        } else {
-            successInfo = "lc.settings.cleanDataFolderReceipt %lld %lld"
-                .localizeWithFormat(removed, failed)
-        }
-        successShow = true
+        
     }
-
+    
     func removeKeyChain() async {
         guard let result = await keyChainRemovalAlert.open(), result else {
             return
@@ -278,23 +275,18 @@ struct LCDataManagementView : View {
 
         do {
             let tmpItems = try fm.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil)
-            guard !tmpItems.isEmpty else {
+
+            if tmpItems.isEmpty {
                 successInfo = "lc.settings.noTmpToClean".loc
                 successShow = true
                 return
             }
 
-            var removed = 0
-            var failed = 0
             for item in tmpItems {
-                do {
-                    try fm.removeItem(at: item)
-                    removed += 1
-                } catch {
-                    failed += 1
-                }
+                try fm.removeItem(at: item)
             }
-            successInfo = "lc.settings.cleanTmpReceipt %lld %lld".localizeWithFormat(removed, failed)
+
+            successInfo = "lc.settings.cleanTmpComplete".loc
             successShow = true
         } catch {
             errorInfo = error.localizedDescription
@@ -308,53 +300,48 @@ struct LCDataManagementView : View {
         }
 
         let fm = FileManager.default
+
         var allApps = sharedModel.apps + sharedModel.hiddenApps
         if UserDefaults.sideStoreExist() {
             allApps.append(LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared))
         }
+        
+        var cleanedCount = 0
 
-        var directoriesWithContents = 0
-        var removed = 0
-        var failed = 0
-
-        func removeCacheContents(at directory: URL) {
-            guard fm.fileExists(atPath: directory.path),
-                  let items = try? fm.contentsOfDirectory(
-                    at: directory,
-                    includingPropertiesForKeys: nil
-                  ),
-                  !items.isEmpty else {
-                return
-            }
-            directoriesWithContents += 1
-            for item in items {
-                do {
-                    try fm.removeItem(at: item)
-                    removed += 1
-                } catch {
-                    failed += 1
+        do {
+            for app in allApps {
+                for container in app.uiContainers {
+                    let containerPath = container.containerURL
+                    let guestCachePath = containerPath.appendingPathComponent("Library/Caches")
+                    
+                    if fm.fileExists(atPath: guestCachePath.path) {
+                        let cacheItems = try fm.contentsOfDirectory(at: guestCachePath, includingPropertiesForKeys: nil)
+                        for item in cacheItems {
+                            try fm.removeItem(at: item)
+                        }
+                        cleanedCount += 1
+                    }
                 }
             }
-        }
-
-        for app in allApps {
-            for container in app.uiContainers {
-                removeCacheContents(
-                    at: container.containerURL.appendingPathComponent("Library/Caches")
-                )
+            if let lcCaches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+                fm.fileExists(atPath: lcCaches.path) {
+                let cacheItems = try fm.contentsOfDirectory(at: lcCaches, includingPropertiesForKeys: nil)
+                for item in cacheItems {
+                    try fm.removeItem(at: item)
+                }
+                cleanedCount += 1
             }
-        }
-        if let lcCaches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
-            removeCacheContents(at: lcCaches)
-        }
 
-        if directoriesWithContents == 0 {
-            successInfo = "lc.settings.noCacheToClean".loc
-        } else {
-            successInfo = "lc.settings.cleanCacheReceipt %lld %lld %lld"
-                .localizeWithFormat(directoriesWithContents, removed, failed)
+            if cleanedCount == 0 {
+                successInfo = "lc.settings.noCacheToClean".loc
+            } else {
+                successInfo = "lc.settings.cleanCacheComplete".loc
+            }
+            successShow = true
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
         }
-        successShow = true
     }
 
 

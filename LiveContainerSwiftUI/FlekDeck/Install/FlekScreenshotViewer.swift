@@ -63,8 +63,6 @@ struct FlekScreenshotViewer: View {
             .background(Capsule().fill(.ultraThinMaterial).environment(\.colorScheme, .dark))
             .padding(.bottom, barInset + 10)
             .allowsHitTesting(false)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("Screenshot \(index + 1) of \(photos.count)"))
         }
     }
 
@@ -131,12 +129,6 @@ struct FlekScreenshotViewer: View {
         .overlay(alignment: .bottom) { pageDots }
         .overlay(alignment: .topTrailing) { closeButton }
         .onAppear(perform: updateBarInset)
-        .onChange(of: index) { value in
-            guard UIAccessibility.isVoiceOverRunning, photos.indices.contains(value) else { return }
-            UIAccessibility.post(notification: .pageScrolled, argument: String.localizedStringWithFormat(
-                NSLocalizedString("Screenshot %lld of %lld", comment: "Gallery position"),
-                Int64(value + 1), Int64(photos.count)))
-        }
         .onReceive(NotificationCenter.default.publisher(for: .multitaskBarVisibilityChanged)) { _ in
             // In step with the bar's own slide, so the dots ride it up and down
             // instead of jumping.
@@ -205,62 +197,31 @@ private struct FlekZoomableScreenshot: View {
     let onDismiss: () -> Void
 
     @State private var image: UIImage?
-    @State private var failed = false
-    @State private var requestID: UUID?
 
     var body: some View {
         ZStack {
-            if image == nil, !failed {
+            if image == nil {
                 GeometryReader { geo in
                     let width = min(geo.size.width, geo.size.height * aspect)
                     FlekImagePlaceholder(cornerRadius: 10)
                         .frame(width: width, height: width / aspect)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .accessibilityHidden(true)
             }
+            // Mounted from the start, empty or not, so a shot still loading can
+            // be flicked away like any other.
             FlekZoomableImage(image: image, isActive: isActive, onDismiss: onDismiss)
-            if failed {
-                VStack(spacing: 8) {
-                    Image(systemName: "photo")
-                        .accessibilityHidden(true)
-                    Text("Screenshot unavailable")
-                    Button("lc.flek.retry".loc, action: load)
-                        .frame(minHeight: 44)
-                }
-                .foregroundStyle(.white)
-            }
         }
-        .onAppear {
-            if image == nil, !failed { load() }
-        }
-        .onChange(of: photo) { _ in
-            image = nil
-            load()
-        }
-        .onDisappear { requestID = nil }
+        .onAppear(perform: load)
     }
 
-    /// Keep screenshots in memory only and ignore stale results after paging away.
+    /// Memory only, as in the gallery this opens from — so the shot tapped is
+    /// already there, and nothing about it is left on disk afterwards.
     private func load() {
-        let request = UUID()
-        requestID = request
-        failed = false
-        guard let url = URL(string: photo), let scheme = url.scheme?.lowercased(),
-              ["https", "http"].contains(scheme), url.host != nil else {
-            failed = true
-            return
-        }
+        guard image == nil, let url = URL(string: photo) else { return }
         KingfisherManager.shared.retrieveImage(with: url, options: [.cacheMemoryOnly]) { result in
-            DispatchQueue.main.async {
-                guard requestID == request else { return }
-                switch result {
-                case .success(let value):
-                    withAnimation(.easeOut(duration: 0.15)) { image = value.image }
-                case .failure:
-                    failed = true
-                }
-            }
+            guard case .success(let value) = result else { return }
+            withAnimation(.easeOut(duration: 0.15)) { image = value.image }
         }
     }
 }

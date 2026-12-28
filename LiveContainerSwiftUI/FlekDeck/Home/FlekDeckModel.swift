@@ -84,11 +84,7 @@ enum FlekHomeItem: Identifiable, DragulaItem {
     /// building an `LCAppModel` just to ask it, and cannot drift from the id the
     /// springboard actually uses, because this is where that id comes from.
     static func installedID(for appInfo: LCAppInfo) -> String {
-        let identity = appInfo.relativeBundlePath
-            ?? appInfo.bundleIdentifier().map { "bundle.\($0)" }
-            ?? appInfo.bundlePath()
-            ?? "unknown"
-        return "app.\(identity)"
+        "app.\(appInfo.relativeBundlePath ?? appInfo.bundlePath() ?? "unknown")"
     }
 
     /// What a tile draws, beyond which tile it is. Two items with the same
@@ -177,19 +173,13 @@ final class FlekLaunchModeStore {
         cache = (store.dictionary(forKey: key) as? [String: String]) ?? [:]
     }
 
-    private func stableKey(for app: LCAppModel) -> String? {
-        app.appInfo.relativeBundlePath
-            ?? app.appInfo.bundleIdentifier().map { "bundle.\($0)" }
-            ?? app.appInfo.bundlePath()
-    }
-
     func mode(for app: LCAppModel) -> FlekLaunchMode? {
-        guard let id = stableKey(for: app), let raw = cache[id] else { return nil }
+        guard let id = app.appInfo.relativeBundlePath, let raw = cache[id] else { return nil }
         return FlekLaunchMode(rawValue: raw)
     }
 
     func set(_ mode: FlekLaunchMode, for app: LCAppModel) {
-        guard let id = stableKey(for: app) else { return }
+        guard let id = app.appInfo.relativeBundlePath else { return }
         cache[id] = mode.rawValue
         persist()
     }
@@ -203,7 +193,7 @@ final class FlekLaunchModeStore {
     /// name, so a later install of the same app would otherwise silently adopt
     /// the choice made for the copy that is being removed.
     func forget(_ app: LCAppModel) {
-        guard let id = stableKey(for: app), cache.removeValue(forKey: id) != nil else { return }
+        guard let id = app.appInfo.relativeBundlePath, cache.removeValue(forKey: id) != nil else { return }
         persist()
     }
 }
@@ -227,19 +217,13 @@ final class FlekLaunchTracker {
         cache = Set(store.stringArray(forKey: FlekDeckKeys.launchedApps) ?? [])
     }
 
-    private func stableKey(for app: LCAppModel) -> String? {
-        app.appInfo.relativeBundlePath
-            ?? app.appInfo.bundleIdentifier().map { "bundle.\($0)" }
-            ?? app.appInfo.bundlePath()
-    }
-
     func isNew(_ app: LCAppModel) -> Bool {
-        guard let key = stableKey(for: app) else { return false }
+        guard let key = app.appInfo.relativeBundlePath else { return false }
         return !cache.contains(key)
     }
 
     func markLaunched(_ app: LCAppModel) {
-        guard let key = stableKey(for: app) else { return }
+        guard let key = app.appInfo.relativeBundlePath else { return }
         if cache.insert(key).inserted {
             persist()
         }
@@ -248,7 +232,7 @@ final class FlekLaunchTracker {
     /// Forgets an uninstalled app, so a later install of the same one is new
     /// again rather than inheriting the launched state of the copy it replaced.
     func forget(_ app: LCAppModel) {
-        guard let key = stableKey(for: app), cache.remove(key) != nil else { return }
+        guard let key = app.appInfo.relativeBundlePath, cache.remove(key) != nil else { return }
         persist()
     }
 }

@@ -56,7 +56,7 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     private static let phoneSideMargin: CGFloat = 28
     /// Strip left clear at the foot of a phone page for the page dots, which
     /// the springboard draws along the bottom of its own view.
-    private static let phoneBottomReserve: CGFloat = 44
+    private static let phoneBottomReserve: CGFloat = 30
 
     /// Narrowest window that gets the iPad grid. Below it — Slide Over, a small
     /// Stage Manager window — the phone's three columns suit the width better.
@@ -90,7 +90,7 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     private static let padMaxSpacing: CGFloat = 20
     /// Room kept below the last row for the page dots, which sit at the bottom
     /// of the springboard view.
-    private static let padBottomReserve: CGFloat = 44
+    private static let padBottomReserve: CGFloat = 34
 
     /// Padding `LCAppListView` puts above the springboard, measured from the
     /// safe area: the design's 108pt down from the top of the screen, less the
@@ -122,10 +122,7 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     }
 
     private static func padGrid(forPageSize size: CGSize) -> (columns: Int, rows: Int) {
-        let preferred = size.width > size.height ? padLandscapeGrid : padPortraitGrid
-        let fit = Int(floor((max(0, size.width - 8) + padMinSpacing)
-                            / (padCellWidthRange.lowerBound + padMinSpacing)))
-        return (max(1, min(preferred.columns, fit)), preferred.rows)
+        size.width > size.height ? padLandscapeGrid : padPortraitGrid
     }
 
     static func columns(forPageSize size: CGSize) -> Int {
@@ -303,28 +300,11 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     /// the grid is picked up without re-paginating or reloading anything — and
     /// without the flash a `reloadData` costs.
     func refreshVisibleCells() {
-        // Structural updates remain deferred while the native context menu
-        // owns the cells. Their item data is still refreshed by ID below.
         for cell in collectionView.visibleCells {
             guard let iconCell = cell as? LCSpringboardIconCell,
                   let idx = collectionView.indexPath(for: iconCell)?.item,
                   idx < items.count else { continue }
             iconCell.configure(with: items[idx], darkMode: darkModeIcon)
-        }
-    }
-
-    /// Apply replacement models without changing order or reusing a cell
-    /// under an active context menu. A queued reload must keep the newest
-    /// replacements too or its completion can restore stale models.
-    func replaceItemsKeepingLayout(_ newItems: [FlekHomeItem]) {
-        if isContextMenuActive, pendingReloadItems != nil {
-            pendingReloadItems = newItems
-            return
-        }
-        if items.map(\.id) != newItems.map(\.id) {
-            safeReloadItems(newItems)
-        } else {
-            items = newItems
         }
     }
 
@@ -368,14 +348,42 @@ final class LCSpringboardPageCell: UICollectionViewCell {
     }
 
     /// Reload items, deferring if a context menu is active to avoid cell reuse glitches.
+    /// When a single item is deleted, applies jSpringBoard's shrink-to-zero animation.
     func safeReloadItems(_ newItems: [FlekHomeItem]) {
         if isContextMenuActive {
             pendingReloadItems = newItems
             return
         }
 
-        // Commit data and presentation together. An old shrink-animation
-        // completion must not restore a page that has since been replaced.
+        // Delete animation: shrink icon to ~0, then batch-delete so
+        // remaining icons shift smoothly. Only the icon is scaled —
+        // applying a transform to the full contentView causes liquid
+        // glass visual artefacts.
+        if newItems.count == items.count - 1 {
+            let oldIDs = Set(items.map(\.id))
+            let newIDs = Set(newItems.map(\.id))
+            let removed = oldIDs.subtracting(newIDs)
+            if removed.count == 1, let removedID = removed.first,
+               let index = items.firstIndex(where: { $0.id == removedID }),
+               let cell = collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? LCSpringboardIconCell {
+                UIView.animate(withDuration: 0.25, animations: {
+                    cell.iconImageView.transform = CGAffineTransform.identity.scaledBy(x: 0.0001, y: 0.0001)
+                    cell.nameLabel.alpha = 0
+                    cell.contentView.alpha = 0
+                }, completion: { _ in
+                    self.items = newItems
+                    self.collectionView.performBatchUpdates({
+                        self.collectionView.deleteItems(at: [IndexPath(item: index, section: 0)])
+                    }, completion: { _ in
+                        cell.iconImageView.transform = .identity
+                        cell.nameLabel.alpha = 1
+                        cell.contentView.alpha = 1
+                    })
+                })
+                return
+            }
+        }
+
         items = newItems
         collectionView.reloadData()
     }
@@ -412,16 +420,12 @@ extension LCSpringboardPageCell: UICollectionViewDataSource {
         }
 
         // Callbacks
-        // Identity-preserving metadata/model updates do not dequeue cells.
-        // Resolve the current configured tile rather than capturing the old app.
-        cell.onTap = { [weak self, weak cell] in
-            guard let self, let itemID = cell?.configuredItem?.id,
-                  let item = (self.pendingReloadItems ?? self.items).first(where: { $0.id == itemID }) else { return }
+        cell.onTap = { [weak self] in
+            guard let self else { return }
             self.delegate?.pageCell(self, didTapItem: item)
         }
-        cell.onDeleteTap = { [weak self, weak cell] in
-            guard let self, let itemID = cell?.configuredItem?.id,
-                  let item = (self.pendingReloadItems ?? self.items).first(where: { $0.id == itemID }) else { return }
+        cell.onDeleteTap = { [weak self] in
+            guard let self else { return }
             self.delegate?.pageCell(self, didTapDeleteFor: item)
         }
 
@@ -465,7 +469,7 @@ extension LCSpringboardPageCell: UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard !isEditing, items.indices.contains(indexPath.item) else { return nil }
+        guard !isEditing else { return nil }
         let item = items[indexPath.item]
         guard !item.isPlaceholder else { return nil }
         guard let menu = delegate?.pageCell(self, contextMenuFor: item) else { return nil }
@@ -473,11 +477,9 @@ extension LCSpringboardPageCell: UICollectionViewDelegate {
         // Store references so the menu and badge can be updated while visible.
         Self.activeContextMenuPageCell = self
         Self.activeContextMenuIndexPath = indexPath
-        let itemID = item.id
         Self.activeContextMenuRefresh = { [weak self] in
-            guard let self,
-                  let latest = (self.pendingReloadItems ?? self.items).first(where: { $0.id == itemID }) else { return nil }
-            return self.delegate?.pageCell(self, contextMenuFor: latest)
+            guard let self else { return nil }
+            return self.delegate?.pageCell(self, contextMenuFor: item)
         }
 
         return UIContextMenuConfiguration(identifier: indexPath as NSCopying, previewProvider: nil) { _ in

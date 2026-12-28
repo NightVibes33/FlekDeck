@@ -10,8 +10,6 @@ import SwiftUI
 
 struct FlekAppCard<Icon: View>: View {
     let title: String
-    /// Optional icon-derived card tint, resolved once by the owning Home layout.
-    var iconTint: Color? = nil
     /// Shows the blue "new / not yet launched" dot before the title.
     var isNew: Bool = false
     /// Shows the single-mode (non-multitask) launch badge on the icon.
@@ -27,10 +25,12 @@ struct FlekAppCard<Icon: View>: View {
     var onDelete: (() -> Void)? = nil
     @ViewBuilder var icon: () -> Icon
 
+    @State private var wigglePhase = false
+    /// Random delay so each card wiggles at a different phase, like real iOS.
+    @State private var wiggleDelay: Double = 0
     @AppStorage(FlekDeckKeys.cardStyleGlass, store: LCUtils.appGroupUserDefault) private var cardStyleGlass: Bool = true
     @AppStorage(FlekDeckKeys.showAppCardBackgrounds, store: LCUtils.appGroupUserDefault) private var showCardBackgrounds = true
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var scale: CGFloat { cardHeight / FlekTheme.cardHeight }
 
@@ -40,15 +40,12 @@ struct FlekAppCard<Icon: View>: View {
         return false
     }
 
-    var body: some View {
-        if isEditing && !reduceMotion {
-            FlekCardWiggle { angle in tile(wiggleAngle: angle) }
-        } else {
-            tile(wiggleAngle: 0)
-        }
+    /// Current wobble rotation angle.
+    private var wiggleAngle: Double {
+        isEditing ? (wigglePhase ? 0.75 : -0.75) : 0
     }
 
-    private func tile(wiggleAngle: Double) -> some View {
+    var body: some View {
         VStack(spacing: FlekTheme.cardInnerSpacing * scale) {
             ZStack(alignment: .topTrailing) {
                 icon()
@@ -87,73 +84,59 @@ struct FlekAppCard<Icon: View>: View {
         .rotationEffect(.degrees(isGlassMode ? wiggleAngle : 0))
         .modifier(FlekCardBackgroundVisibility(
             visible: showCardBackgrounds,
-            cornerRadius: FlekTheme.cardCorner * min(1, scale),
-            iconTint: iconTint))
+            cornerRadius: FlekTheme.cardCorner * min(1, scale)))
         .contentShape(Rectangle())
         .overlay(alignment: .topLeading) {
-            if isEditing && editBadge != .none, let onDelete {
-                Button(action: onDelete) {
+            if isEditing && editBadge != .none {
+                Button {
+                    onDelete?()
+                } label: {
                     Image(systemName: "minus")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(colorScheme == .dark ? .white : .black)
                         .frame(width: 24, height: 24)
                         .background(Circle().fill(colorScheme == .dark ? Color(white: 0.25) : Color(white: 0.85)))
                         .overlay(Circle().strokeBorder((colorScheme == .dark ? Color.white : Color.black).opacity(0.15), lineWidth: 0.5))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: NSLocalizedString("Remove", comment: "Home edit action") + ": " + title))
-                .offset(x: -10, y: -10)
+                .offset(x: -6, y: -6)
                 .transition(.scale.combined(with: .opacity))
             }
         }
         // Thin material mode: wobble the whole card including background
         .rotationEffect(.degrees(!isGlassMode ? wiggleAngle : 0))
-
+        .animation(isEditing
+                   ? .easeInOut(duration: 0.1).repeatForever(autoreverses: true).delay(wiggleDelay)
+                   : .default,
+                   value: wigglePhase)
+        .onChange(of: isEditing) { editing in
+            wigglePhase = editing
+        }
+        .onChange(of: isGlassMode) { _ in
+            // Restart the wobble so the newly-active rotation effect
+            // picks up the repeating animation.
+            if isEditing {
+                wigglePhase = false
+                DispatchQueue.main.async { wigglePhase = true }
+            }
+        }
+        .onAppear {
+            wiggleDelay = Double.random(in: 0...0.24)
+            if isEditing { wigglePhase = true }
+        }
     }
 }
 
-
-/// Keep the edit animation isolated to its state change. SwiftUI interpolates
-/// the two rotation angles without rerunning the entire icon/card builder 30
-/// times per second. Removing the branch on Reduce Motion stops the old repeat.
-private struct FlekCardWiggle<Content: View>: View {
-    @State private var active = false
-    @State private var delay = Double.random(in: 0...0.24)
-    @ViewBuilder let content: (Double) -> Content
-
-    var body: some View {
-        content(active ? 0.75 : -0.75)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.1).repeatForever(autoreverses: true).delay(delay)) {
-                    active = true
-                }
-            }
-            .onDisappear {
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { active = false }
-            }
-    }
-}
 
 /// Preserves the full-size tap target and edit badge when card glass is hidden.
 private struct FlekCardBackgroundVisibility: ViewModifier {
     let visible: Bool
     let cornerRadius: CGFloat
-    let iconTint: Color?
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if visible {
-            content
-                .background {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill((iconTint ?? .clear).opacity(0.20))
-                        .allowsHitTesting(false)
-                }
-                .flekGlassCard(cornerRadius: cornerRadius)
+            content.flekGlassCard(cornerRadius: cornerRadius)
         } else {
             content
         }

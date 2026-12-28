@@ -10,175 +10,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-private struct FailedInstallAlertModifier: ViewModifier {
-    @Binding var item: InstallItem?
-    let delete: (InstallItem) -> Void
-
-    private var isPresented: Binding<Bool> {
-        Binding(
-            get: { item != nil },
-            set: { presented in
-                if !presented {
-                    item = nil
-                }
-            }
-        )
-    }
-
-    func body(content: Content) -> some View {
-        content.alert(
-            "lc.flek.installFailedTitle".loc,
-            isPresented: isPresented,
-            presenting: item
-        ) { item in
-            Button("lc.common.delete".loc, role: .destructive) {
-                delete(item)
-            }
-        } message: { item in
-            Text(item.installState.errorMessage ?? "lc.flek.installFailedGeneric".loc)
-        }
-    }
-}
-
-private struct InstallReplaceAlertModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    let options: [AppReplaceOption]
-    let select: (AppReplaceOption?) -> Void
-
-    func body(content: Content) -> some View {
-        content.alert(
-            "lc.appList.installation".loc,
-            isPresented: $isPresented
-        ) {
-            ForEach(options, id: \.self) { option in
-                Button(
-                    role: option.isReplace ? .destructive : nil,
-                    action: { select(option) }
-                ) {
-                    Text(option.isReplace
-                         ? "lc.appList.updateReplace %@".localizeWithFormat(option.nameOfFolderToInstall)
-                         : "lc.appList.installAsNew".loc)
-                }
-            }
-            Button("lc.appList.abortInstallation".loc, role: .cancel) {
-                select(nil)
-            }
-        } message: {
-            Text("lc.appList.installReplaceTip".loc)
-        }
-    }
-}
-
-private struct RunWhenMultitaskAlertModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    let confirm: () -> Void
-    let cancel: () -> Void
-
-    func body(content: Content) -> some View {
-        content.alert(
-            "lc.webView.runApp".loc,
-            isPresented: $isPresented
-        ) {
-            Button(role: .destructive, action: confirm) {
-                Text("lc.common.continue".loc)
-            }
-            Button("lc.common.cancel".loc, role: .cancel, action: cancel)
-        } message: {
-            Text("lc.appBanner.confirmRunWhenMultitasking".loc)
-        }
-    }
-}
-
-private struct GeneratedIconStyleAlertModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    let select: (GeneratedIconStyle?) -> Void
-
-    func body(content: Content) -> some View {
-        content.alert(
-            "lc.appList.generatedIconStyleSelector.title".loc,
-            isPresented: $isPresented
-        ) {
-            Button {
-                select(.Light)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.light".loc)
-            }
-            Button {
-                select(.Dark)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.dark".loc)
-            }
-            Button {
-                select(.Original)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.original".loc)
-            }
-            Button("lc.common.cancel".loc, role: .cancel) {
-                select(nil)
-            }
-        }
-    }
-}
-
-private struct JITModalSheetModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    let onDismiss: () -> Void
-    let content: AnyView
-
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented, onDismiss: onDismiss) {
-            self.content
-        }
-    }
-}
-
-private struct WebViewCoverModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    @Binding var url: URL
-    let installHandler: (String) async -> Void
-
-    func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: $isPresented) {
-            LCWebView(
-                url: $url,
-                isPresent: $isPresented,
-                itmsServicesHandler: installHandler
-            )
-        }
-    }
-}
-
-private struct SafariCoverModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    @Binding var url: URL
-
-    func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: $isPresented) {
-            SafariView(url: $url)
-        }
-    }
-}
-
-private struct HelpSheetModifier: ViewModifier {
-    @Binding var isPresented: Bool
-
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented) {
-            LCHelpView(isPresent: $isPresented)
-        }
-    }
-}
-
-private struct CustomSortSheetModifier: ViewModifier {
-    @Binding var isPresented: Bool
-
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented) {
-            FlekHomeSortView()
-        }
-    }
-}
-
 private extension View {
     /// The two-layer shadow used on the installer's bottom-bar controls: a soft
     /// ambient shadow plus a tighter contact shadow for contrast over the blur.
@@ -186,10 +17,6 @@ private extension View {
         self
             .shadow(color: .black.opacity(0.08), radius: 16, y: 4)
             .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
-    }
-
-    func eraseForXcode27() -> AnyView {
-        AnyView(self)
     }
 }
 
@@ -269,18 +96,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var helpPresent = false
     
     @State private var customSortViewPresent = false
-
-    /// Changes in progress, order or identity must rebuild the Home cards even
-    /// when the number of apps stays the same.
-    private var homeContentSignature: String {
-        let appPart = sortedApps.map {
-            "\(sharedAppSortManager.getUniqueIdentifier(for: $0) ?? $0.appInfo.displayName())|\($0.appInfo.displayName())"
-        }.joined(separator: ";")
-        let queuePart = installQueue.items.map {
-            "\($0.id.uuidString)|\(String(describing: $0.phase))|\($0.downloadProgress)|\($0.installProgress)"
-        }.joined(separator: ";")
-        return "\(appPart)#\(queuePart)"
-    }
 
     // FlekDeck springboard state
     @State private var isEditing = false
@@ -366,19 +181,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 .installerBarShadow()
                         }
                         Button {
-                            customSortViewPresent = true
-                        } label: {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: FlekTheme.bottomBarGlyphSize, weight: .regular))
-                                .foregroundStyle(Color.primary.opacity(0.6))
-                                .frame(width: FlekTheme.bottomBarControlSize, height: FlekTheme.bottomBarControlSize)
-                        }
-                        .buttonStyle(.plain)
-                        .glassEffect(in: .circle)
-                        .installerBarShadow()
-                        .accessibilityLabel(Text("lc.appList.sort.title".loc))
-
-                        Button {
                             showSearch = true
                         } label: {
                             Image(systemName: "magnifyingglass")
@@ -401,11 +203,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         .transition(.scale(scale: 0.6, anchor: .trailing).combined(with: .opacity))
                         .installerBarShadow()
                 }
-                FlekGlassCircleButton(systemImage: "arrow.up.arrow.down") {
-                    customSortViewPresent = true
-                }
-                .accessibilityLabel(Text("lc.appList.sort.title".loc))
-                .installerBarShadow()
                 FlekGlassCircleButton(systemImage: "magnifyingglass") {
                     showSearch = true
                 }
@@ -486,8 +283,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         self.searchContext = searchContext
     }
     
-    private var homeRootContent: AnyView {
-        AnyView(
+    var body: some View {
         ZStack {
             ZStack {
                 FlekWallpaperView()
@@ -570,11 +366,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .transition(.opacity)
             }
         }
-        )
-    }
-
-    var body: some View {
-        homeRootContent
         .animation(.easeOut(duration: 0.25), value: showSearch)
         .onAppear {
             homeBottomSafeInset = LCDeviceSafeArea.bottomInset()
@@ -590,15 +381,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             rebuildOrderedHomeItems()
         }
         .onChange(of: sharedAppSortManager.sortedApps.count) { _ in
-            rebuildOrderedHomeItems()
-        }
-        .onReceive(sharedAppSortManager.$sortedApps) { _ in
-            rebuildOrderedHomeItems()
-        }
-        .onReceive(installQueue.objectWillChange) { _ in
-            rebuildOrderedHomeItems()
-        }
-        .onChange(of: homeContentSignature) { _ in
             rebuildOrderedHomeItems()
         }
         .onChange(of: installQueue.items.count) { _ in
@@ -687,10 +469,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // saying yes here also gives up sharing it, and that is worth saying
         // before the deletion rather than after.
         .alert("Delete Shared App?", isPresented: $homeSharedUninstallAlert.show) {
-            Button("lc.common.continue".loc, role: .destructive) { homeSharedUninstallAlert.close(result: true) }
+            Button("Continue", role: .destructive) { homeSharedUninstallAlert.close(result: true) }
             Button("lc.common.cancel".loc, role: .cancel) { homeSharedUninstallAlert.close(result: false) }
         } message: {
-            Text("lc.appList.sharedDeleteWarning".loc)
+            Text("This app is shared with other FlekDeck instances. To delete it, it will first be converted to a private app, making it unavailable in all other instances.")
         }
         .alert("lc.appBanner.deleteDataTitle".loc, isPresented: $homeUninstallFolderAlert.show) {
             Button(role: .destructive) { homeUninstallFolderAlert.close(result: true) } label: {
@@ -701,7 +483,44 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             Text("lc.appBanner.deleteDataShortMsg".loc)
         }
         .task {
-            configureInstallQueue()
+            // Wire up the queue's install handler — called serially for each
+            // item that has finished downloading and is ready for extraction + signing.
+            installQueue.installHandler = { [self] item in
+                let fileURL: URL
+                var isLocalFile = false
+                if let downloaded = item.downloadedFileURL {
+                    fileURL = downloaded
+                } else if let url = URL(string: item.url), url.isFileURL {
+                    fileURL = url
+                    isLocalFile = true
+                    // Try to access security-scoped resource for local files
+                    let fm = FileManager.default
+                    if !fm.isReadableFile(atPath: url.path) {
+                        _ = url.startAccessingSecurityScopedResource()
+                    }
+                } else if let url = URL(string: item.url) {
+                    fileURL = url
+                } else {
+                    throw "lc.appList.urlInvalidError".loc
+                }
+
+                defer {
+                    if isLocalFile {
+                        fileURL.stopAccessingSecurityScopedResource()
+                        // Clean up IPA if it was imported via Inbox
+                        let fm = FileManager.default
+                        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+                            let inboxFile = docs.appendingPathComponent("Inbox")
+                                .appendingPathComponent(fileURL.lastPathComponent)
+                            if fm.fileExists(atPath: inboxFile.path) {
+                                try? fm.removeItem(at: fileURL)
+                            }
+                        }
+                    }
+                }
+
+                try await installIpaFile(fileURL, item: item)
+            }
         }
         .alert("lc.common.error".loc, isPresented: $errorShow){
             Button("lc.common.ok".loc, action: {
@@ -712,29 +531,77 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } message: {
             Text(errorInfo)
         }
-        .modifier(FailedInstallAlertModifier(
-            item: $failedInstallItem,
-            delete: deleteFailedInstallItem
-        ))
+        .alert("lc.flek.installFailedTitle".loc, isPresented: Binding(
+            get: { failedInstallItem != nil },
+            set: { if !$0 { failedInstallItem = nil } }
+        ), presenting: failedInstallItem) { item in
+            Button("lc.common.delete".loc, role: .destructive) {
+                installQueue.dismissFailed(item)
+                failedInstallItem = nil
+                rebuildOrderedHomeItems()
+            }
+        } message: { item in
+            Text(item.installState.errorMessage ?? "lc.flek.installFailedGeneric".loc)
+        }
         .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
             Task { await startInstallApp(fileUrls[0]) }
         }, onDismiss: {
             choosingIPA = false
         })
-        .modifier(InstallReplaceAlertModifier(
-            isPresented: $installReplaceAlert.show,
-            options: installOptions,
-            select: selectInstallReplaceOption
-        ))
-        .modifier(RunWhenMultitaskAlertModifier(
-            isPresented: $runWhenMultitaskAlert.show,
-            confirm: confirmRunWhenMultitask,
-            cancel: cancelRunWhenMultitask
-        ))
-        .modifier(GeneratedIconStyleAlertModifier(
-            isPresented: $generatedIconStyleSelector.show,
-            select: selectGeneratedIconStyle
-        ))
+        .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
+            ForEach(installOptions, id: \.self) { installOption in
+                Button(role: installOption.isReplace ? .destructive : nil, action: {
+                    installReplaceAlert.close(result: installOption)
+                }, label: {
+                    // The replace options used to be labelled with the bundle
+                    // folder alone, which reads as a heading rather than as the
+                    // thing the button is about to do to it.
+                    Text(installOption.isReplace
+                         ? "lc.appList.updateReplace %@".localizeWithFormat(installOption.nameOfFolderToInstall)
+                         : "lc.appList.installAsNew".loc)
+                })
+                
+            }
+            Button(role: .cancel, action: {
+                installReplaceAlert.close(result: nil)
+            }, label: {
+                Text("lc.appList.abortInstallation".loc)
+            })
+        } message: {
+            Text("lc.appList.installReplaceTip".loc)
+        }
+        .alert("lc.webView.runApp".loc, isPresented: $runWhenMultitaskAlert.show) {
+            Button(role: .destructive) {
+                runWhenMultitaskAlert.close(result: true)
+            } label: {
+                Text("lc.common.continue".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                runWhenMultitaskAlert.close(result: false)
+            }
+        } message: {
+            Text("lc.appBanner.confirmRunWhenMultitasking".loc)
+        }
+        .alert("lc.appList.generatedIconStyleSelector.title".loc, isPresented:$generatedIconStyleSelector.show) {
+            Button {
+                generatedIconStyleSelector.close(result: .Light)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.light".loc)
+            }
+            Button {
+                generatedIconStyleSelector.close(result: .Dark)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.dark".loc)
+            }
+            Button {
+                generatedIconStyleSelector.close(result: .Original)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.original".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                generatedIconStyleSelector.close(result: nil)
+            }
+        }
         .textFieldAlert(
             isPresented: $webViewUrlInput.show,
             title:  "lc.appList.enterUrlTip".loc,
@@ -773,32 +640,64 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         )
         // Download progress is shown on the home app icon (and Installer row),
         // not as a blocking popup.
-        .modifier(JITModalSheetModifier(
-            isPresented: $jitAlert.show,
-            onDismiss: dismissJITModal,
-            content: AnyView(JITEnablingModal)
-        ))
-        .onChange(of: jitAlert.show, perform: updateJITModalState)
-        .modifier(WebViewCoverModifier(
-            isPresented: $webViewOpened,
-            url: $webViewURL,
-            installHandler: handleWebViewInstall
-        ))
-        .modifier(SafariCoverModifier(isPresented: $safariViewOpened, url: $safariViewURL))
-        .eraseForXcode27()
-        .modifier(HelpSheetModifier(isPresented: $helpPresent))
-        .modifier(CustomSortSheetModifier(isPresented: $customSortViewPresent))
-        .onAppear(perform: handleInitialAppearance)
-        .onChange(of: sharedModel.deepLink, perform: handleDeepLinkChange)
-        .onDrop(
-            of: [.url],
-            isTargeted: nil,
-            perform: handleDroppedURLProviders
-        )
-        .onReceive(
-            NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification),
-            perform: handleInstallAppNotification
-        )
+        .sheet(isPresented: $jitAlert.show, onDismiss: {
+            jitAlert.close(result: false)
+        }) {
+            JITEnablingModal
+        }
+        .onChange(of: jitAlert.show) { newValue in
+            sharedModel.isJITModalOpen = newValue
+        }
+        .fullScreenCover(isPresented: $webViewOpened) {
+            LCWebView(url: $webViewURL, isPresent: $webViewOpened, itmsServicesHandler: { urlStr in
+                await installFromPlist(urlStr: urlStr)
+            })
+        }
+        .fullScreenCover(isPresented: $safariViewOpened) {
+            SafariView(url: $safariViewURL)
+        }
+        .sheet(isPresented: $helpPresent) {
+            LCHelpView(isPresent: $helpPresent)
+        }
+        .sheet(isPresented: $customSortViewPresent) {
+            LCCustomSortView()
+        }
+        .onAppear() {
+            if !isViewAppeared {
+                if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
+                    Task { await openWebView(urlString: webpageUrlStr) }
+                    UserDefaults.standard.set(nil, forKey: "webPageToOpen")
+                }
+                
+                guard sharedModel.selectedTab == .apps, let link = sharedModel.deepLink else { return }
+                sharedModel.deepLink = nil
+                handleURL(url: link)
+                isViewAppeared = true
+            }
+        }
+        .onChange(of: sharedModel.deepLink) { link in
+            guard sharedModel.selectedTab == .apps, let link else { return }
+            sharedModel.deepLink = nil
+            handleURL(url: link)
+        }
+        .onDrop(of: [.url], isTargeted: nil) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, error in
+                guard let url else { return }
+                Task {
+                    guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
+                        return
+                    }
+                    await openWebView(urlString: urlToOpen)
+                }
+            }
+            return true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
+            if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
+                installFromUrl(urlStr: installUrl.absoluteString)
+            }
+        }
         .modifier(OrientationLockModifier(
             showSettingsCover: showSettingsCover,
             showInstallerCover: showInstallerCover,
@@ -811,154 +710,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         ))
     }
 
-    private var customSortSheet: some View {
-        FlekHomeSortView()
-    }
-
-    private func configureInstallQueue() {
-        installQueue.installHandler = { [self] item in
-            try await installQueuedItem(item)
-        }
-    }
-
-    private func installQueuedItem(_ item: InstallItem) async throws {
-        let fileURL: URL
-        var isLocalFile = false
-
-        if let downloaded = item.downloadedFileURL {
-            fileURL = downloaded
-        } else if let url = URL(string: item.url), url.isFileURL {
-            fileURL = url
-            isLocalFile = true
-
-            let fm = FileManager.default
-            if !fm.isReadableFile(atPath: url.path) {
-                _ = url.startAccessingSecurityScopedResource()
-            }
-        } else if let url = URL(string: item.url) {
-            fileURL = url
-        } else {
-            throw "lc.appList.urlInvalidError".loc
-        }
-
-        defer {
-            if isLocalFile {
-                fileURL.stopAccessingSecurityScopedResource()
-
-                let fm = FileManager.default
-                if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
-                    let inboxFile = docs.appendingPathComponent("Inbox")
-                        .appendingPathComponent(fileURL.lastPathComponent)
-                    if fm.fileExists(atPath: inboxFile.path) {
-                        try? fm.removeItem(at: fileURL)
-                    }
-                }
-            }
-        }
-
-        try await installIpaFile(fileURL, item: item)
-    }
-
-    private func deleteFailedInstallItem(_ item: InstallItem) {
-        installQueue.dismissFailed(item)
-        failedInstallItem = nil
-        rebuildOrderedHomeItems()
-    }
-
-    private func selectInstallReplaceOption(_ option: AppReplaceOption?) {
-        installReplaceAlert.close(result: option)
-    }
-
-    private func confirmRunWhenMultitask() {
-        runWhenMultitaskAlert.close(result: true)
-    }
-
-    private func cancelRunWhenMultitask() {
-        runWhenMultitaskAlert.close(result: false)
-    }
-
-    private func selectGeneratedIconStyle(_ style: GeneratedIconStyle?) {
-        generatedIconStyleSelector.close(result: style)
-    }
-
-    private func dismissJITModal() {
-        jitAlert.close(result: false)
-    }
-
-    private func updateJITModalState(_ isPresented: Bool) {
-        sharedModel.isJITModalOpen = isPresented
-    }
-
-    private func handleWebViewInstall(_ urlString: String) async {
-        await installFromPlist(urlStr: urlString)
-    }
-
-    private func handleDeepLinkChange(_ link: URL?) {
-        guard sharedModel.selectedTab == .apps, let link else { return }
-        sharedModel.deepLink = nil
-        handleURL(url: link)
-    }
-
-    private func handleDroppedURLProviders(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else { return false }
-
-        _ = provider.loadObject(ofClass: URL.self) { [self] url, _ in
-            guard let url else { return }
-
-            Task { [self] in
-                guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString),
-                      !urlToOpen.isEmpty else {
-                    return
-                }
-
-                await openWebView(urlString: urlToOpen)
-            }
-        }
-
-        return true
-    }
-
-    private func handleInstallAppNotification(_ notification: Notification) {
-        guard let payload = notification.object as? [String: Any],
-              let installURL = payload["url"] as? URL else {
-            return
-        }
-
-        installFromUrl(urlStr: installURL.absoluteString)
-    }
-
-    private var failedInstallAlertBinding: Binding<Bool> {
-        Binding<Bool>(
-            get: { failedInstallItem != nil },
-            set: { isPresented in
-                guard !isPresented else { return }
-                failedInstallItem = nil
-            }
-        )
-    }
-
-    private func handleInitialAppearance() {
-        guard !isViewAppeared else { return }
-
-        if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
-            Task { await openWebView(urlString: webpageUrlStr) }
-            UserDefaults.standard.set(nil, forKey: "webPageToOpen")
-        }
-
-        if sharedModel.selectedTab == .apps, let link = sharedModel.deepLink {
-            sharedModel.deepLink = nil
-            handleURL(url: link)
-        }
-
-        isViewAppeared = true
-    }
-
     /// Erased to AnyView — see `homeBottomBar` for why.
     private var doneButtonLabel: AnyView {
         let label = HStack(spacing: 6) {
             Image(systemName: "checkmark")
                 .font(.system(size: 14, weight: .semibold))
-            Text("lc.common.done".loc)
+            Text("Done")
                 .font(.system(size: 16, weight: .medium))
         }
         .foregroundStyle(Color.primary.opacity(0.75))
@@ -993,7 +750,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     onDelete: { item in
                         if case .installed(let app) = item { Task { await requestUninstall(app) } }
                     },
-                    onDropCompleted: { persistHomeOrder(makeCustom: true) },
+                    onDropCompleted: { persistHomeOrder() },
                     onCancelInstall: { installQueue.cancel($0) },
                     showsSingleBadge: { _ = launchModeVersion; return FlekLaunchModeStore.shared.showsSingleBadge(for: $0) },
                     contextMenu: { item in homeContextMenu(for: item) }
@@ -1250,7 +1007,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     /// Called when the UIKit springboard finishes a drag-and-drop reorder.
     func handleHomeReorder() {
-        persistHomeOrder(makeCustom: true)
+        persistHomeOrder()
         // If an install finished while the icon was being dragged, the
         // reorder pushes stale items (still containing .installing) back to
         // SwiftUI, overwriting the correct pending update. Detect and rebuild.
@@ -1262,7 +1019,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     /// Persists the current home screen order after a drag-and-drop reorder.
     /// Placeholders are saved as `"__empty__"` markers to preserve grid positions.
-    func persistHomeOrder(makeCustom: Bool = false) {
+    func persistHomeOrder() {
         let ids = orderedHomeItems.compactMap { item -> String? in
             // Mark the installing card's slot distinctly so the new app
             // takes the exact same position once install finishes,
@@ -1277,12 +1034,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             guard case .installed(let app) = item else { return nil }
             return sharedAppSortManager.getUniqueIdentifier(for: app)
         }
-        if makeCustom {
-            if sharedAppSortManager.appSortType != .custom {
-                sharedAppSortManager.appSortType = .custom
-            }
-            sharedAppSortManager.customSortOrder = appIds
+        if sharedAppSortManager.appSortType != .custom {
+            sharedAppSortManager.appSortType = .custom
         }
+        sharedAppSortManager.customSortOrder = appIds
     }
 
     /// How many icons fit on a springboard page, worked back from the screen —
@@ -1824,11 +1579,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     func homeSaveIcon(_ app: LCAppModel) async {
         guard let style = await promptForGeneratedIconStyle() else { return }
-        guard let img = app.appInfo.generateLiveContainerWrappedIcon(with: style) else {
-            errorInfo = "lc.home.iconExportFailed".loc
-            errorShow = true
-            return
-        }
+        guard let img = app.appInfo.generateLiveContainerWrappedIcon(with: style) else { return }
         homeSaveIconFile = ImageDocument(uiImage: img)
         homeSaveIconExporterShow = true
     }
@@ -1836,16 +1587,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     func homeCreateAppClip(_ app: LCAppModel) async {
         guard let style = await promptForGeneratedIconStyle() else { return }
         do {
-            guard let configuration = app.appInfo.generateWebClipConfig(
-                withContainerId: app.uiSelectedContainer?.folderName,
-                iconStyle: style
-            ) else {
-                errorInfo = "lc.home.appClipExportFailed".loc
-                errorShow = true
-                return
-            }
             let data = try PropertyListSerialization.data(
-                fromPropertyList: configuration,
+                fromPropertyList: app.appInfo.generateWebClipConfig(withContainerId: app.uiSelectedContainer?.folderName, iconStyle: style)!,
                 format: .xml, options: 0)
             installMdm(data: data)
         } catch {
@@ -2579,7 +2322,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             return app.appInfo.urlSchemes().contains("stosdebug") &&
                             (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
                         }) {
-                            if var url = URL(string: "stosdebug://enableJIT?bundleId=\(Bundle.main.bundleIdentifier!)&appName=\(appName)&pid=\(pid)&relaunchApp=false&forcePID=true\(encoded)") {
+                            if var url = URL(string: "stosdebug://enableJIT?bundleId=\(Bundle.main.bundleIdentifier!)&appName=\(appName)&pid=\(pid)&relaunchApp=false& forcePID=true\(encoded)") {
                                 Task { await openWebView(urlString: url.absoluteString) }
                             }
                         } else {
@@ -2595,47 +2338,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     return
                 }
                 
-                guard let bundleID = Bundle.main.bundleIdentifier else {
-                    errorInfo = "Unable to determine FlekDeck's bundle identifier for StikDebug."
-                    errorShow = true
-                    return
-                }
-                var request = URLComponents()
-                request.scheme = "stikdebug"
-                request.host = "enable-jit"
-                request.queryItems = [
-                    URLQueryItem(name: "bundle-id", value: bundleID),
-                    URLQueryItem(name: "pid", value: String(pid))
-                ]
-                if let script, !script.isEmpty {
-                    request.queryItems?.append(URLQueryItem(name: "script-data", value: script))
-                }
-                guard let url = request.url else {
-                    errorInfo = "Unable to build the StikDebug JIT request."
-                    errorShow = true
-                    return
-                }
-                if jitEnabler == .StikJITLC {
-                    if let app = sharedModel.apps.first(where: { app in
-                        (app.appInfo.urlSchemes().contains("stikdebug") || app.appInfo.urlSchemes().contains("stikjit")) &&
-                        (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
-                    }) {
-                        Task { await openWebView(urlString: url.absoluteString) }
-                    } else {
-                        errorInfo = "StikDebug is not found. Please install it first and switch it to shared app."
-                        errorShow = true
-                        return
-                    }
-                } else {
-                    Task { @MainActor in
-                        let opened = await UIApplication.shared.open(url)
-                        if !opened {
-                            self.errorInfo = "Unable to open StikDebug. Install or update StikDebug, then try again."
-                            self.errorShow = true
+                let encoded = encodedData.map { "&script-data=\($0)" } ?? ""
+                if let url = URL(string: "stikjit://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)&pid=\(pid)\(encoded)") {
+                    if jitEnabler == .StikJITLC {
+                        if let app = sharedModel.apps.first(where: { app in
+                            return app.appInfo.urlSchemes().contains("stikjit") &&
+                            (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
+                        }) {
+                            Task { await openWebView(urlString: url.absoluteString) }
+                        } else {
+                            errorInfo = "StikDebug is not found. Please install it first and switch it to shared app."
+                            errorShow = true
+                            return
                         }
+                    } else {
+                        UIApplication.shared.open(url)
                     }
                 }
-
             }
         }
     }

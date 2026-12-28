@@ -281,16 +281,16 @@ struct LCSettingsView: View {
                                 .cornerRadius(8)
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("lc.settings.multitaskUDID".loc)
+                                Text("Multitask UDID")
                                     .font(.body)
 
-                                Text("lc.settings.identityApp %@".localizeWithFormat(publishedEncryptedUdid.isEmpty ? "—" : publishedEncryptedUdid))
+                                Text("App: \(publishedEncryptedUdid.isEmpty ? "—" : publishedEncryptedUdid)")
                                     .font(.subheadline)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.3)
 
-                                Text("lc.settings.identityGuest %@".localizeWithFormat(multitaskIdentityValue.isEmpty ? "—" : multitaskIdentityValue))
+                                Text("Guest: \(multitaskIdentityValue.isEmpty ? "—" : multitaskIdentityValue)")
                                     .font(.subheadline)
                                     .foregroundColor(multitaskIdentityIsProblem ? .orange : .secondary)
                                     .lineLimit(1)
@@ -324,10 +324,10 @@ struct LCSettingsView: View {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showIdentityReport = true
                         }
-                        .alert("lc.settings.multitaskUDID".loc, isPresented: $showIdentityReport) {
-                            Button("lc.common.ok".loc, role: .cancel) {}
+                        .alert("Multitask UDID", isPresented: $showIdentityReport) {
+                            Button("OK", role: .cancel) {}
                         } message: {
-                            Text("\(multitaskIdentityReport)\n\n\("lc.common.copiedToClipboard".loc)")
+                            Text("\(multitaskIdentityReport)\n\nCopied to clipboard.")
                         }
                     }
 
@@ -455,50 +455,50 @@ struct LCSettingsView: View {
                             Text("lc.settings.injectLCItself".loc)
                         }
                         Toggle(isOn: $ignoreJITOnLaunch) {
-                            Text("lc.settings.ignoreJITOnLaunch".loc)
+                            Text("Ignore JIT on Launching App")
                         }
                         Toggle(isOn: $keepSelectedWhenQuit) {
-                            Text("lc.settings.keepSelectedWhenQuit".loc)
+                            Text("Keep Selected App when Quit")
                         }
                         Toggle(isOn: $waitForDebugger) {
-                            Text("lc.settings.waitForDebugger".loc)
+                            Text("Wait For Debugger")
                         }
                         Toggle(isOn: $sharePrivateDataWithLiveProcess) {
-                            Text("lc.settings.sharePrivateData".loc)
+                            Text("Allow Private Data access from LiveProcess")
                         }
                         Toggle(isOn: $disableLiveProcessWatchdog) {
-                            Text("lc.settings.disableWatchdog".loc)
+                            Text("Disable LiveProcess watchdog termination")
                         }
                         Button {
                             exportDyld()
                         } label: {
-                            Text("lc.settings.exportDyld".loc)
+                            Text("Export Dyld")
                         }
                         Button {
                             Task { await nukeSideStore() }
                         } label: {
-                            Text("lc.settings.nukeSideStore".loc)
+                            Text("Nuke SideStore")
                         }
                         Button {
                             exportMainBundle()
                         } label: {
-                            Text("lc.settings.exportMainBundle".loc)
+                            Text("Export Main Bundle")
                         }
                         Button {
                             resetSymbolOffsets()
                         } label: {
-                            Text("lc.settings.resetSymbolOffsets".loc)
+                            Text("Reset Symbol Offsets")
                         }
                         #if is32BitSupported
                         HStack {
-                            Text("lc.settings.liveExec32Path".loc)
+                            Text("LiveExec32 .app path")
                             Spacer()
                             TextField("", text: $liveExec32Path)
                                 .multilineTextAlignment(.trailing)
                         }
                         #endif
                     } header: {
-                        Text("lc.settings.developerSettings".loc)
+                        Text("Developer Settings")
                     } footer: {
                         Text("lc.settings.injectLCItselfDesc".loc)
                     }
@@ -813,7 +813,7 @@ struct LCSettingsView: View {
                     }
                     
                 } header: {
-                    Text("lc.settings.jit".loc)
+                    Text("JIT")
                 } footer: {
                     Text("lc.settings.JitDesc".loc)
                 }
@@ -829,9 +829,9 @@ struct LCSettingsView: View {
                 Section{
                     AgeConfirmationView()
                 } header: {
-                    Text("lc.settings.sensitiveContent".loc)
+                    Text("Sensitive Content")
                 } footer: {
-                    Text("lc.settings.sensitiveContentDesc".loc)
+                    Text("Enabling this option will grant access to applications with strict age restrictions and the \"Adult\" category.")
                 }
                 
                 if sharedModel.isHiddenAppUnlocked {

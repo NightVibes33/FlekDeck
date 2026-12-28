@@ -30,45 +30,32 @@ final class FlekAppDetailModel: ObservableObject {
     @Published private(set) var descriptionBlocks: [FSDescriptionBlock] = []
 
     private var loadedID: Int?
-    private var requestID = UUID()
-    private var aspectRequestID = UUID()
 
     func load(appID: Int) async {
         // The sheet's `task` re-runs on re-entry; don't re-fetch what we have.
-        guard !Task.isCancelled else { return }
-        if loadedID == appID, detail?.id == appID { return }
-        let request = UUID()
-        requestID = request
-        loadedID = nil
-        detail = nil
-        descriptionBlocks = []
+        guard loadedID != appID else { return }
         isLoading = true
         failed = false
-        defer { if request == requestID { isLoading = false } }
+        defer { isLoading = false }
 
         guard let url = URL(string: "https://nestapi.flekstore.com/app/\(appID)") else {
             failed = true
             return
         }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
-            else { throw URLError(.badServerResponse) }
+            let (data, _) = try await URLSession.shared.data(from: url)
             let decoded = try JSONDecoder().decode(FSAppDetail.self, from: data)
-            guard decoded.id == appID else { throw URLError(.cannotParseResponse) }
-            let blocks = await FSDescriptionParser.Worker.shared.render(decoded.description ?? "")
-            guard !Task.isCancelled, request == requestID else { return }
+            guard !Task.isCancelled else { return }
             detail = decoded
-            descriptionBlocks = blocks
+            descriptionBlocks = FSDescriptionParser.blocks(from: decoded.description ?? "")
             loadedID = appID
         } catch {
-            guard !Task.isCancelled, request == requestID else { return }
+            guard !Task.isCancelled else { return }
             failed = true
         }
     }
 
     func retry(appID: Int) async {
-        guard !Task.isCancelled else { return }
         loadedID = nil
         await load(appID: appID)
     }
@@ -76,18 +63,9 @@ final class FlekAppDetailModel: ObservableObject {
     /// Custom repos have no detail page, so their listing description is used
     /// instead. It goes through the same parser, which leaves plain text alone
     /// but still copes with a repo that puts markup in the field.
-    func useListingDescription(_ text: String) async {
-        guard !Task.isCancelled else { return }
-        let request = UUID()
-        requestID = request
-        loadedID = nil
-        detail = nil
-        descriptionBlocks = []
-        failed = false
-        isLoading = false
-        let blocks = await FSDescriptionParser.Worker.shared.render(text)
-        guard !Task.isCancelled, request == requestID else { return }
-        descriptionBlocks = blocks
+    func useListingDescription(_ text: String) {
+        guard descriptionBlocks.isEmpty else { return }
+        descriptionBlocks = FSDescriptionParser.blocks(from: text)
     }
 
     /// Aspect (w/h) the screenshot row is laid out at, resolved from the first
@@ -106,19 +84,14 @@ final class FlekAppDetailModel: ObservableObject {
     /// makes it a single layout instead of a staircase — and because the probe
     /// warms Kingfisher's cache, the first shot paints the moment it appears.
     func loadGalleryAspect(photos: [String]) async {
-        let request = UUID()
-        aspectRequestID = request
-        galleryAspect = nil
-        guard let first = photos.first, let url = URL(string: first),
-              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
-              url.host != nil else {
+        guard galleryAspect == nil else { return }
+        guard let first = photos.first, let url = URL(string: first) else {
             galleryAspect = Self.fallbackAspect
             return
         }
         let size = await Self.imageSize(url: url)
-        guard !Task.isCancelled, request == aspectRequestID else { return }
-        if let size, size.width > 0, size.height > 0,
-           (size.width / size.height).isFinite {
+        guard !Task.isCancelled else { return }
+        if let size, size.width > 0, size.height > 0 {
             galleryAspect = size.width / size.height
         } else {
             galleryAspect = Self.fallbackAspect
@@ -151,20 +124,6 @@ struct FlekAppDetailSheet: View {
     @ObservedObject private var installQueue = LCInstallQueue.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.sizeCategory) private var sizeCategory
-    @State private var galleryRevision = 0
-    @State private var detailRevision = 0
-
-    private struct DetailKey: Equatable {
-        let app: FSAppModel
-        let isFlekstore: Bool
-        let revision: Int
-    }
-
-    private struct GalleryKey: Equatable {
-        let photos: [String]
-        let revision: Int
-    }
     @State private var showAdvanced = false
     /// Icon / name / bundle ID chosen via the gear, handed to the queue on install.
     ///
@@ -218,7 +177,10 @@ struct FlekAppDetailSheet: View {
         var id: Int { index }
     }
 
-    /// Default icon size; text and controls lay themselves out independently.
+    /// Sets the height of the whole header — the name/developer/button column is
+    /// pinned to it. 130 is what a two-line app name needs to still fit beside
+    /// it; at 116 the button was pushed ~6pt below the icon whenever the name
+    /// wrapped.
     private static let iconSize: CGFloat = 130
     /// Tallest the screenshot row is allowed to get. Portrait shots reach it;
     /// landscape ones are limited by width instead.
@@ -227,7 +189,8 @@ struct FlekAppDetailSheet: View {
     /// alike and the swap from one to the other moves nothing.
     private static let gallerySpacing: CGFloat = 10
     private static let hPadding: CGFloat = 16
-    /// Minimum capsule width; long translations and Dynamic Type may grow it.
+    /// The install capsule's width. Fixed, so the label is what gives way in a
+    /// language that needs more room, not the button.
     private static let installButtonWidth: CGFloat = 80
     /// Height of the pinned dismiss strip the content scrolls beneath.
     private static let headerStripHeight: CGFloat = 44
@@ -238,9 +201,8 @@ struct FlekAppDetailSheet: View {
     // custom repo's listing is the only source its page has.
 
     private var developer: String? {
-        [detail?.developer, app.app_developer]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
+        guard let name = detail?.developer ?? app.app_developer, !name.isEmpty else { return nil }
+        return name
     }
 
     private var photos: [String] {
@@ -258,7 +220,7 @@ struct FlekAppDetailSheet: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        header(containerWidth: geo.size.width)
+                        header
                         if let warning = detail?.warningText {
                             warningCard(warning)
                                 .transition(.opacity)
@@ -285,36 +247,30 @@ struct FlekAppDetailSheet: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .task(id: DetailKey(app: app, isFlekstore: isFlekstore, revision: detailRevision)) {
+        .task {
             if !didSeedOverrides {
                 didSeedOverrides = true
                 overrides.displayName = app.app_name
             }
             guard isFlekstore else {
-                await model.useListingDescription(app.app_short_description)
+                model.useListingDescription(app.app_short_description)
+                await model.loadGalleryAspect(photos: app.app_screenshots ?? [])
                 return
             }
-            if detailRevision == 0 {
-                await model.load(appID: app.app_id)
-            } else {
-                await model.retry(appID: app.app_id)
-                guard !Task.isCancelled else { return }
-                galleryRevision &+= 1
-            }
-        }
-        .task(id: GalleryKey(photos: photos, revision: galleryRevision)) {
-            await model.loadGalleryAspect(photos: photos)
+            await model.load(appID: app.app_id)
+            await model.loadGalleryAspect(photos: model.detail?.photos ?? [])
         }
         .fullScreenCover(item: $viewer) { target in
             FlekScreenshotViewer(photos: target.photos, index: $viewerIndex,
                                  aspect: model.galleryAspect ?? FlekAppDetailModel.fallbackAspect)
                 .screenshotZoomTransition(id: zoomSourceID, in: screenshotZoom)
-                .task {
-                    // Long enough for the zoom to finish. Unlike a dispatch
-                    // timer, this is canceled if the viewer closes or is replaced.
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    guard !Task.isCancelled else { return }
-                    zoomSourceFollowsPager = true
+                .onAppear {
+                    // Long enough for the zoom to finish, which is the only
+                    // window the pager's settling write can land in. Nobody
+                    // pages a screenshot while it is still growing.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        zoomSourceFollowsPager = true
+                    }
                 }
                 .onDisappear { zoomSourceFollowsPager = false }
         }
@@ -354,67 +310,58 @@ struct FlekAppDetailSheet: View {
 
     // MARK: Header
 
-    /// Use a vertical header in compact windows and accessibility categories.
-    @ViewBuilder
-    private func header(containerWidth: CGFloat) -> some View {
-        if containerWidth < 360 || sizeCategory.isAccessibilityCategory {
-            VStack(alignment: .leading, spacing: 12) {
-                headerIcon
-                headerContent
+    /// Icon on the left, with the name / developer / install button stacked
+    /// beside it. The column is pinned to the icon's height so the icon frames
+    /// the whole header — the title box is capped at two lines and the button
+    /// sits on the baseline of the icon rather than hanging below it.
+    private var header: some View {
+        HStack(alignment: .top, spacing: 16) {
+            // Progress rides on the icon, exactly as it does on a list row and
+            // on the springboard, so an install looks the same wherever it is
+            // being watched from.
+            ZStack {
+                if let state = installItem?.installState {
+                    FlekInstallIcon(state: state, size: Self.iconSize, corner: 29)
+                        .transition(.opacity)
+                } else {
+                    FlekRemoteIcon(url: app.app_icon, size: Self.iconSize, corner: 29)
+                        .transition(.opacity)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Self.hPadding)
-        } else {
-            HStack(alignment: .top, spacing: 16) {
-                headerIcon
-                headerContent
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Self.hPadding)
-        }
-    }
+            .frame(width: Self.iconSize, height: Self.iconSize)
+            .animation(.easeInOut(duration: 0.2), value: installItem == nil)
 
-    private var headerIcon: some View {
-        // Progress rides on the icon, exactly as it does on a list row and
-        // on the springboard, so an install looks the same wherever it is
-        // being watched from.
-        ZStack {
-            if let state = installItem?.installState {
-                FlekInstallIcon(state: state, size: Self.iconSize, corner: 29)
-                    .transition(.opacity)
-            } else {
-                FlekRemoteIcon(url: app.app_icon, size: Self.iconSize, corner: 29)
-                    .transition(.opacity)
-            }
-        }
-        .frame(width: Self.iconSize, height: Self.iconSize)
-        .animation(.easeInOut(duration: 0.2), value: installItem == nil)
-    }
-
-    private var headerContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(app.app_name)
-                .font(.title.bold())
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let developer {
-                Text(String(format: "lc.flek.detail.by %@".loc, developer))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(app.app_name)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
                     .fixedSize(horizontal: false, vertical: true)
-                    .transition(.opacity)
-            }
 
-            // Half a control's width between them, rather than the tight
-            // pairing 10 gave: the gear reads as its own control instead of
-            // an appendix to the install button.
-            HStack(spacing: 16) {
-                installButton
-                advancedButton
+                if let developer {
+                    Text(String(format: "lc.flek.detail.by %@".loc, developer))
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .transition(.opacity)
+                }
+
+                // Collapsible: with a two-line name there is nothing to spare,
+                // and the button must still land on the icon's bottom edge.
+                Spacer(minLength: 0)
+
+                // Half a control's width between them, rather than the tight
+                // pairing 10 gave: the gear reads as its own control instead of
+                // an appendix to the install button.
+                HStack(spacing: 16) {
+                    installButton
+                    advancedButton
+                }
             }
+            .frame(height: Self.iconSize, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Self.hPadding)
     }
 
     // MARK: Install button
@@ -433,8 +380,8 @@ struct FlekAppDetailSheet: View {
             // labels ("Downloading…") are longer than "Install", so a minimum
             // width keeps the idle button from looking cramped without letting
             // it stretch the full width of the header.
-            .padding(.horizontal, 10)
-            .frame(minWidth: Self.installButtonWidth, minHeight: 44)
+            .padding(.horizontal, 3)
+            .frame(width: Self.installButtonWidth, height: 38)
             .background(Capsule().fill(installButtonFill))
             .clipShape(Capsule())
             .contentShape(Capsule())
@@ -480,8 +427,13 @@ struct FlekAppDetailSheet: View {
                 // Uppercased through `textCase` rather than in the string,
                 // so each language is raised by its own rules.
                 .textCase(.uppercase)
-                .font(.footnote.weight(.semibold))
-                .lineLimit(2)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                // The capsule is a fixed 80 wide, and the labels are not: a
+                // German "Installieren" is half again an English "Install".
+                // Rather than let one language be clipped, the word gives way
+                // and shrinks into the room there is.
+                .minimumScaleFactor(0.6)
                 .interpolatesContentIfAvailable()
         }
     }
@@ -495,7 +447,7 @@ struct FlekAppDetailSheet: View {
             Image(systemName: "gear")
                 .font(.system(size: 21, weight: .medium))
                 .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
+                .frame(width: 38, height: 38)
                 .detailSurface(Circle(), interactive: true)
                 .overlay(alignment: .topTrailing) {
                     if hasCustomisation {
@@ -584,23 +536,23 @@ struct FlekAppDetailSheet: View {
     // MARK: Stats
 
     private struct Stat: Identifiable {
-        let id: String
+        let id = UUID()
         let value: String
         let label: String
     }
 
     private var stats: [Stat] {
         var out: [Stat] = [
-            Stat(id: "version", value: detail?.version ?? app.app_version, label: "lc.flek.detail.version".loc)
+            Stat(value: detail?.version ?? app.app_version, label: "lc.flek.detail.version".loc)
         ]
         if let size = detail?.formattedSize ?? app.formattedSize {
-            out.append(Stat(id: "size", value: size, label: "lc.flek.detail.size".loc))
+            out.append(Stat(value: size, label: "lc.flek.detail.size".loc))
         }
         if let date = detail?.formattedDate ?? app.formattedDate {
-            out.append(Stat(id: "updated", value: date, label: "lc.flek.detail.updated".loc))
+            out.append(Stat(value: date, label: "lc.flek.detail.updated".loc))
         }
         if let downloads = detail?.formattedDownloads ?? app.formattedDownloads {
-            out.append(Stat(id: "downloads", value: downloads, label: "lc.flek.detail.downloads".loc))
+            out.append(Stat(value: downloads, label: "lc.flek.detail.downloads".loc))
         }
         return out
     }
@@ -640,7 +592,7 @@ struct FlekAppDetailSheet: View {
     private func galleryHeight(aspect: CGFloat, containerWidth: CGFloat) -> CGFloat {
         // Leave a sliver of the next shot visible, so the row reads as scrollable.
         let maxItemWidth = max(containerWidth - Self.hPadding * 2 - 28, 120)
-        return max(44, min(Self.maxScreenshotHeight, maxItemWidth / max(aspect, 0.05)))
+        return min(Self.maxScreenshotHeight, maxItemWidth / max(aspect, 0.05))
     }
 
     @ViewBuilder
@@ -648,7 +600,6 @@ struct FlekAppDetailSheet: View {
         if !photos.isEmpty {
             if let aspect = model.galleryAspect {
                 let height = galleryHeight(aspect: aspect, containerWidth: containerWidth)
-                let maximumWidth = max(containerWidth - Self.hPadding * 2 - 28, 120)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Self.gallerySpacing) {
                         ForEach(Array(photos.enumerated()), id: \.offset) { position, photo in
@@ -659,12 +610,9 @@ struct FlekAppDetailSheet: View {
                                 viewer = ViewerTarget(photos: photos, index: position)
                             } label: {
                                 FlekScreenshotThumb(photo: photo,
-                                                    slotWidth: min(height * aspect, maximumWidth),
-                                                    maximumWidth: maximumWidth,
+                                                    slotWidth: height * aspect,
                                                     height: height)
-                                    .id(photo)
                             }
-                            .accessibilityLabel(Text("Screenshot \(position + 1) of \(photos.count)"))
                             .buttonStyle(FlekScreenshotPressStyle())
                             .screenshotZoomSource(id: position, in: screenshotZoom)
                         }
@@ -766,7 +714,7 @@ struct FlekAppDetailSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.leading, CGFloat(min(block.listDepth, 5)) * 12 + 2)
+            .padding(.leading, 2)
         }
     }
 
@@ -779,13 +727,13 @@ struct FlekAppDetailSheet: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button {
-                detailRevision &+= 1
+                Task { await model.retry(appID: app.app_id) }
             } label: {
                 Text("lc.flek.retry".loc)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(accent)
                     .padding(.horizontal, 20)
-                    .frame(minHeight: 44)
+                    .frame(height: 38)
                     .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
             }
             .buttonStyle(.plain)
@@ -807,7 +755,6 @@ private struct FlekScreenshotThumb: View {
     /// What the skeleton holds: the row's aspect, since this shot's own isn't
     /// known until it decodes.
     let slotWidth: CGFloat
-    let maximumWidth: CGFloat
     let height: CGFloat
 
     /// Deliberately not gated on Reduce Motion: a cross-dissolve is what that
@@ -815,68 +762,48 @@ private struct FlekScreenshotThumb: View {
     private static let fadeDuration: TimeInterval = 0.28
 
     @State private var loaded = false
-    @State private var loadedAspect: CGFloat?
     @State private var failed = false
-
-    private var renderedWidth: CGFloat {
-        max(44, min(loadedAspect.map { height * $0 } ?? slotWidth, maximumWidth))
-    }
 
     var body: some View {
         ZStack {
+            // A shot that never arrives keeps its block but stops breathing —
+            // a pulse outlasting the request would read as still loading.
             FlekImagePlaceholder(cornerRadius: 14, pulses: !failed)
+                // Collapses as the image takes over, so a shot narrower than
+                // the row's slot isn't left padded out to it afterwards.
+                .frame(width: loaded ? 0 : slotWidth, height: height)
                 .opacity(loaded ? 0 : 1)
 
             KFImage(URL(string: photo))
-                // Keep a fixed, bounded slot as Kingfisher resolves the image.
-                .placeholder { Color.clear }
+                // Kingfisher's own placeholder is left clear — the block above
+                // is the one on show. It still stands in the slot, at the full
+                // size: `scaledToFit` below reads its ratio off whatever is in
+                // here while the shot is loading, and a placeholder with no
+                // height of its own gives it a wild one, which blows the item
+                // up to thousands of points wide and pushes the rest of the row
+                // off the screen.
+                .placeholder { Color.clear.frame(width: slotWidth, height: height) }
                 // Never written to disk. Screenshots are far larger than icons
                 // and Kingfisher's disk cache has no size limit, so browsing app
                 // pages would grow it without bound for images that are only
                 // worth keeping while the page is open.
                 .cacheMemoryOnly()
                 .cancelOnDisappear(true)
-                .onSuccess { value in
-                    let size = value.image.size
-                    reveal(size: size)
-                }
+                .onSuccess { _ in reveal() }
                 // Scrolling a shot off the row cancels its request; that isn't a
                 // failure, and it will start again when it comes back.
-                .onFailure { error in
-                    guard !loaded, !error.isTaskCancelled else { return }
-                    failed = true
-                }
+                .onFailure { error in failed = !error.isTaskCancelled }
                 .resizable()
                 .scaledToFit()
-                .frame(width: renderedWidth, height: height)
+                .frame(height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .opacity(loaded ? 1 : 0)
-
-            if failed && !loaded {
-                VStack(spacing: 6) {
-                    Image(systemName: "photo")
-                        .font(.title3)
-                    Text("Screenshot unavailable")
-                        .font(.caption)
-                        .multilineTextAlignment(.center)
-                    Text("lc.flek.retry".loc)
-                        .font(.caption.weight(.semibold))
-                }
-                .padding(8)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true) // parent button supplies its label
-            }
         }
-        .frame(width: renderedWidth, height: height)
     }
 
-    private func reveal(size: CGSize) {
+    private func reveal() {
         guard !loaded else { return }
         failed = false
-        if size.width > 0, size.height > 0 {
-            let ratio = size.width / size.height
-            if ratio.isFinite { loadedAspect = ratio }
-        }
         withAnimation(.easeOut(duration: Self.fadeDuration)) { loaded = true }
     }
 }

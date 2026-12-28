@@ -16,8 +16,6 @@ struct LCWebView: View {
     @State private var loadStatus = 0.0
     @State private var uiLoadStatus = 0.0
     @State private var pageTitle = ""
-    @State private var canGoBack = false
-    @State private var canGoForward = false
     
     @State private var runAppAlert = YesNoHelper()
     @State private var runAppAlertMsg = ""
@@ -49,17 +47,12 @@ struct LCWebView: View {
                     }, label: {
                         Image(systemName: "chevron.backward")
                     })
-                    .disabled(!canGoBack)
-                    .accessibilityLabel(Text("lc.webView.back".loc))
-
+                    
                     Button(action: {
                         webView.goForward()
                     }, label: {
                         Image(systemName: "chevron.forward")
-                    })
-                    .disabled(!canGoForward)
-                    .padding(.horizontal)
-                    .accessibilityLabel(Text("lc.webView.forward".loc))
+                    }).padding(.horizontal)
                 }
                 
                 Spacer()
@@ -70,9 +63,7 @@ struct LCWebView: View {
                     webView.reload()
                 }, label: {
                     Image(systemName: "arrow.clockwise")
-                })
-                .padding(.horizontal)
-                .accessibilityLabel(Text("lc.webView.reload".loc))
+                }).padding(.horizontal)
                 Button(action: {
                     isPresent = false
                 }, label: {
@@ -140,13 +131,7 @@ struct LCWebView: View {
     
     func onViewAppear() {
         let observer = WebViewLoadObserver(loadStatus: $loadStatus, webView: self.webView.webView)
-        let webViewDelegate = WebViewDelegate(
-            pageTitle: $pageTitle,
-            canGoBack: $canGoBack,
-            canGoForward: $canGoForward,
-            urlSchemeHandler: onURLSchemeDetected,
-            universalLinkHandler: onUniversalLinkDetected
-        )
+        let webViewDelegate = WebViewDelegate(pageTitle: $pageTitle, urlSchemeHandler:onURLSchemeDetected, universalLinkHandler: onUniversalLinkDetected,)
         webView.setDelegate(delegete: webViewDelegate)
         webView.setObserver(observer: observer)
     }
@@ -298,17 +283,12 @@ class WebViewLoadObserver : NSObject {
 
 class WebViewDelegate : NSObject,WKNavigationDelegate {
     private var pageTitle: Binding<String>
-    private var canGoBack: Binding<Bool>
-    private var canGoForward: Binding<Bool>
     private var urlSchemeHandler: (URL) async -> Void
     private var universalLinkHandler: (URL , [String]) async -> Void // url, [String] of all apps that can open this web page
     var domainBundleIdDict : [String:[String]] = [:]
     
-    init(pageTitle: Binding<String>, canGoBack: Binding<Bool>, canGoForward: Binding<Bool>,
-         urlSchemeHandler: @escaping (URL) async -> Void, universalLinkHandler: @escaping (URL , [String]) async -> Void) {
+    init(pageTitle: Binding<String>, urlSchemeHandler: @escaping (URL) async -> Void, universalLinkHandler: @escaping (URL , [String]) async -> Void) {
         self.pageTitle = pageTitle
-        self.canGoBack = canGoBack
-        self.canGoForward = canGoForward
         self.urlSchemeHandler = urlSchemeHandler
         self.universalLinkHandler = universalLinkHandler
         super.init()
@@ -337,21 +317,8 @@ class WebViewDelegate : NSObject,WKNavigationDelegate {
 
     }
     
-    private func updateNavigationState(_ webView: WKWebView) {
-        DispatchQueue.main.async {
-            self.canGoBack.wrappedValue = webView.canGoBack
-            self.canGoForward.wrappedValue = webView.canGoForward
-        }
-    }
-
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        updateNavigationState(webView)
-    }
-
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        let title = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.pageTitle.wrappedValue = title.isEmpty ? "lc.webView.untitled".loc : title
-        updateNavigationState(webView)
+        self.pageTitle.wrappedValue = webView.title!
     }
     
     

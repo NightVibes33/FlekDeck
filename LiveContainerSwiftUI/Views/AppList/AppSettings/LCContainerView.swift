@@ -104,7 +104,7 @@ struct LCContainerView : View {
                     
                     if container.spoofIdentifierForVendor {
                         HStack {
-                            Text("lc.container.uuid".loc)
+                            Text("UUID")
                             TextField("lc.common.auto".loc, text: $typingIDFV)
                                 .multilineTextAlignment(.trailing)
                                 .onSubmit {

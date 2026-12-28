@@ -149,18 +149,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
     /// Used to avoid cancelling + restarting the same load on every
     /// progress update (configureInstallState is called very frequently).
     private var loadingIconURL: String?
-    private var iconRequestGeneration: UInt = 0
-    private var retryIconAfter = Date.distantPast
-    private var deleteVisibilityGeneration: UInt = 0
-    private var wantsJiggle = false
-    private let newIndicator: UIView = {
-        let dot = UIView()
-        dot.backgroundColor = .systemBlue
-        dot.layer.cornerRadius = 4
-        dot.isHidden = true
-        dot.isUserInteractionEnabled = false
-        return dot
-    }()
 
     // MARK: - State
 
@@ -251,7 +239,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
 
         contentView.addSubview(iconImageView)
         contentView.addSubview(nameLabel)
-        contentView.addSubview(newIndicator)
         contentView.addSubview(singleBadge)
         contentView.addSubview(deleteButton)
 
@@ -273,9 +260,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
         installOverlay.layer.addSublayer(ringTrackLayer)
         installOverlay.layer.addSublayer(ringFillLayer)
 
-        NotificationCenter.default.addObserver(self, selector: #selector(motionPreferenceDidChange),
-                                               name: UIAccessibility.reduceMotionStatusDidChangeNotification,
-                                               object: nil)
         deleteButton.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(cellTapped))
@@ -394,11 +378,10 @@ final class LCSpringboardIconCell: UICollectionViewCell {
             height: badgeSize
         )
 
-        newIndicator.frame = CGRect(x: max(0, nameLabel.frame.minX - 9), y: nameLabel.center.y - 4, width: 8, height: 8)
         let dbSize = Self.deleteButtonSize
         deleteButton.frame = CGRect(
-            x: 4,
-            y: 4,
+            x: -(dbSize / 3),
+            y: -(dbSize / 3),
             width: dbSize,
             height: dbSize
         )
@@ -406,15 +389,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
         deleteButton.layer.masksToBounds = true
 
         updateDeleteButtonColors()
-    }
-
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if isUserInteractionEnabled, !isHidden, alpha > 0.01,
-           !deleteButton.isHidden, deleteButton.isUserInteractionEnabled,
-           CGRect(origin: .zero, size: CGSize(width: 44, height: 44)).contains(point) {
-            return deleteButton
-        }
-        return super.hitTest(point, with: event)
     }
 
     private func updateDeleteButtonColors() {
@@ -469,11 +443,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        configuredItem = nil
-        iconRequestGeneration &+= 1
-        deleteVisibilityGeneration &+= 1
-        retryIconAfter = .distantPast
-        newIndicator.isHidden = true
         stopJiggle()
         iconImageView.image = nil
         // Undoes the delete animation in `LCSpringboardPageCell.safeReloadItems`,
@@ -527,21 +496,7 @@ final class LCSpringboardIconCell: UICollectionViewCell {
     private var currentNameIsShared = false
 
     func configure(with item: FlekHomeItem, darkMode: Bool) {
-        if configuredItem?.id != item.id {
-            iconRequestGeneration &+= 1
-            iconLoadTask?.cancel()
-            iconLoadTask = nil
-            loadingIconURL = nil
-            retryIconAfter = .distantPast
-            iconImageView.image = nil
-        }
         configuredItem = item
-        isUserInteractionEnabled = true
-        contentView.alpha = 1
-        installOverlay.isHidden = true
-        singleBadge.isHidden = true
-        newIndicator.isHidden = true
-        glassBackgroundView?.contentView.backgroundColor = .clear
         switch item {
         case .defaultApp(let kind):
             iconImageView.image = Self.roundedImage(UIImage(named: kind.iconAssetName),
@@ -557,11 +512,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
                                                     radius: Self.iconCornerRadius,
                                                     cacheKey: (app.appInfo.relativeBundlePath).map { "app:\($0):\(app.uiIsShared):\(darkMode)" })
             setName(app.appInfo.displayName(), shared: app.uiIsShared)
-            newIndicator.isHidden = !FlekLaunchTracker.shared.isNew(app)
-            if LCUtils.appGroupUserDefault.object(forKey: "dynamicColors") as? Bool ?? true {
-                glassBackgroundView?.contentView.backgroundColor =
-                    FlekHomeIconTint.color(for: app, dark: darkMode)?.withAlphaComponent(0.20)
-            }
             singleBadge.isHidden = !FlekLaunchModeStore.shared.showsSingleBadge(for: app)
             isPlaceholderCell = false
 
@@ -640,32 +590,25 @@ final class LCSpringboardIconCell: UICollectionViewCell {
         // Name
         setName(state.name ?? "Installing...", shared: false)
 
-        // Keep one task per represented item and URL. Progress updates must
-        // not cancel an in-flight icon fetch. Delay retries after network errors.
-        if let urlText = state.iconURL, let url = URL(string: urlText) {
-            if urlText != loadingIconURL || (iconLoadTask == nil && iconImageView.image == nil && Date() >= retryIconAfter) {
-                iconRequestGeneration &+= 1
-                let generation = iconRequestGeneration
-                loadingIconURL = urlText
+        // Icon from URL — only start a new load when the URL changes.
+        // configureInstallState is called on every progress tick, so
+        // cancelling + restarting the load each time prevented the
+        // icon from ever finishing its download.
+        if let urlStr = state.iconURL, let url = URL(string: urlStr) {
+            if urlStr != loadingIconURL || iconImageView.image == nil {
+                loadingIconURL = urlStr
                 iconLoadTask?.cancel()
-                iconImageView.image = nil
-                let size = Self.iconSize
-                let radius = Self.iconCornerRadius
-                iconLoadTask = URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
-                    let ok = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? true
-                    let image = error == nil && ok ? data.flatMap { UIImage(data: $0) } : nil
+                iconLoadTask = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+                    guard let data, let image = UIImage(data: data) else { return }
+                    let rounded = LCSpringboardIconCell.roundedImage(image, size: LCSpringboardIconCell.iconSize, radius: LCSpringboardIconCell.iconCornerRadius)
                     DispatchQueue.main.async {
-                        guard let self, self.iconRequestGeneration == generation,
-                              self.loadingIconURL == urlText else { return }
-                        self.iconLoadTask = nil
-                        self.iconImageView.image = Self.roundedImage(image, size: size, radius: radius)
-                        self.retryIconAfter = image == nil ? Date().addingTimeInterval(30) : .distantPast
+                        self?.iconImageView.image = rounded
                     }
                 }
                 iconLoadTask?.resume()
             }
-        } else if loadingIconURL != nil {
-            iconRequestGeneration &+= 1
+        } else if state.iconURL == nil && loadingIconURL != nil {
+            // URL was removed — clear the icon
             loadingIconURL = nil
             iconLoadTask?.cancel()
             iconLoadTask = nil
@@ -754,9 +697,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
     // MARK: - Edit mode
 
     func setDeleteButtonVisible(_ visible: Bool, animated: Bool = true) {
-        deleteVisibilityGeneration &+= 1
-        let generation = deleteVisibilityGeneration
-        deleteButton.isUserInteractionEnabled = visible
         if visible {
             let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)
             deleteButton.setImage(
@@ -776,7 +716,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
                 UIView.animate(withDuration: 0.25, animations: {
                     self.deleteButton.alpha = 0
                 }, completion: { _ in
-                    guard self.deleteVisibilityGeneration == generation else { return }
                     self.deleteButton.isHidden = true
                 })
             } else {
@@ -789,12 +728,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
     // MARK: - Jiggle animation (from jSpringBoard)
 
     func startJiggle(force: Bool = false) {
-        wantsJiggle = true
-        guard !UIAccessibility.isReduceMotionEnabled else {
-            contentView.layer.removeAnimation(forKey: "jitterAnimation")
-            isAnimating = false
-            return
-        }
         guard !isAnimating || force else { return }
         isAnimating = true
 
@@ -827,14 +760,9 @@ final class LCSpringboardIconCell: UICollectionViewCell {
         contentView.layer.add(group, forKey: "jitterAnimation")
     }
 
-    @objc private func motionPreferenceDidChange() {
-        if wantsJiggle { startJiggle(force: true) }
-    }
-
     func stopJiggle() {
-        wantsJiggle = false
         isAnimating = false
-        contentView.layer.removeAnimation(forKey: "jitterAnimation")
+        contentView.layer.removeAllAnimations()
         contentView.transform = .identity
     }
 
@@ -863,7 +791,6 @@ final class LCSpringboardIconCell: UICollectionViewCell {
                 bgCopy.layer.borderWidth = 0.5
                 bgCopy.layer.borderColor = UIColor.label.withAlphaComponent(0.15).cgColor
             }
-            bgCopy.contentView.backgroundColor = glass.contentView.backgroundColor
             bgCopy.frame = glass.frame
             bgCopy.layer.cornerRadius = Self.cardCorner
             bgCopy.layer.cornerCurve = .continuous
@@ -949,31 +876,3 @@ private struct PercentageText: View {
     }
 }
 
-
-// A cached, icon-derived surface tint shared by the UIKit grid and SwiftUI list.
-enum FlekHomeIconTint {
-    static func color(for app: LCAppModel, dark: Bool) -> UIColor? {
-        let info = app.appInfo
-        let cached: UIColor? = dark ? info.cachedColorDark : info.cachedColor
-        if let cached { return cached }
-        let icon: UIImage? = info.iconIsDarkIcon(dark)
-        guard let image = icon?.cgImage else { return nil }
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let drew = pixel.withUnsafeMutableBytes { bytes -> Bool in
-            guard let ctx = CGContext(data: bytes.baseAddress, width: 1, height: 1,
-                                      bitsPerComponent: 8, bytesPerRow: 4,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
-                                                  CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
-            ctx.interpolationQuality = .medium
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            return true
-        }
-        guard drew, pixel[3] > 0 else { return nil }
-        let alpha = CGFloat(pixel[3])
-        let color = UIColor(red: CGFloat(pixel[0]) / alpha, green: CGFloat(pixel[1]) / alpha,
-                            blue: CGFloat(pixel[2]) / alpha, alpha: 1)
-        if dark { info.cachedColorDark = color } else { info.cachedColor = color }
-        return color
-    }
-}

@@ -32,12 +32,7 @@ struct RepoResponse: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let entries = try container.decode([RepoEntry].self, forKey: .apps)
-        apps = entries.compactMap(\.app)
-        guard entries.isEmpty || !apps.isEmpty else {
-            throw DecodingError.dataCorruptedError(forKey: .apps, in: container,
-                debugDescription: "Catalog contains no decodable app records")
-        }
+        apps = try container.decode([RepoEntry].self, forKey: .apps).compactMap(\.app)
     }
 }
 
@@ -53,7 +48,6 @@ private struct RepoEntry: Decodable {
 
 struct RepoApp: Decodable {
     let name: String
-    let bundleIdentifier: String?
     let developerName: String?
     let localizedDescription: String?
     let iconURL: String?
@@ -73,7 +67,7 @@ struct RepoApp: Decodable {
     let versions: [RepoAppVersion]?
 
     enum CodingKeys: String, CodingKey {
-        case name, bundleIdentifier, developerName, dev, developer
+        case name, developerName, dev, developer
         case localizedDescription
         case appDescription = "description"
         case iconURL, icon
@@ -88,12 +82,7 @@ struct RepoApp: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         // The one field an entry is useless without.
-        let title = try container.decode(String.self, forKey: .name).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else {
-            throw DecodingError.dataCorruptedError(forKey: .name, in: container, debugDescription: "Empty app title")
-        }
-        name = title
-        bundleIdentifier = container.text(.bundleIdentifier)
+        name = try container.decode(String.self, forKey: .name)
         developerName = container.text(.developerName, .dev, .developer)
         localizedDescription = container.text(.localizedDescription, .appDescription)
         iconURL = container.text(.iconURL, .icon)
@@ -105,13 +94,8 @@ struct RepoApp: Decodable {
         // `screenshots` first: a source carrying both writes the current shots
         // there and leaves `screenshotURLs` as the older v1 list.
         screenshotURLs = container.imageURLs(.screenshots, .screenshotURLs)
-        versions = (try? container.decode([LossyRelease].self, forKey: .versions))?.compactMap(\.value)
+        versions = try? container.decodeIfPresent([RepoAppVersion].self, forKey: .versions)
     }
-}
-
-private struct LossyRelease: Decodable {
-    let value: RepoAppVersion?
-    init(from decoder: Decoder) { value = try? RepoAppVersion(from: decoder) }
 }
 
 struct RepoAppVersion: Decodable {
@@ -167,7 +151,7 @@ private extension KeyedDecodingContainer {
     func bytes(_ keys: Key...) -> Int64? {
         for key in keys {
             if let value = try? decodeIfPresent(Int64.self, forKey: key), value > 0 { return value }
-            if let value = try? decodeIfPresent(Double.self, forKey: key), let safe = positiveBytes(value) { return safe }
+            if let value = try? decodeIfPresent(Double.self, forKey: key), value > 0 { return Int64(value) }
             if let text = try? decodeIfPresent(String.self, forKey: key),
                let value = bytesFromText(text) { return value }
         }
@@ -210,24 +194,17 @@ private func bytesFromText(_ raw: String) -> Int64? {
     // "12.4 MB" should come back out of the app as 12.4 MB.
     let unit = cleaned[number.upperBound...].trimmingCharacters(in: .whitespaces).lowercased()
     let multiplier: Double
-    switch unit {
-    case "", "b", "byte", "bytes": multiplier = 1
-    case "k", "kb": multiplier = 1_000
-    case "m", "mb": multiplier = 1_000_000
-    case "g", "gb": multiplier = 1_000_000_000
-    case "t", "tb": multiplier = 1_000_000_000_000
-    case "kib": multiplier = 1_024
-    case "mib": multiplier = 1_048_576
-    case "gib": multiplier = 1_073_741_824
-    case "tib": multiplier = 1_099_511_627_776
-    default: return nil
+    switch unit.first {
+    case "k": multiplier = 1_000
+    case "m": multiplier = 1_000_000
+    case "g": multiplier = 1_000_000_000
+    case "t": multiplier = 1_000_000_000_000
+    default:  multiplier = 1
     }
-    return positiveBytes(value * multiplier)
-}
 
-private func positiveBytes(_ value: Double) -> Int64? {
-    guard value.isFinite, value >= 1, value < Double(Int64.max) else { return nil }
-    return Int64(value)
+    let bytes = value * multiplier
+    guard bytes < Double(Int64.max) else { return nil }
+    return Int64(bytes)
 }
 
 // MARK: - Screenshots
