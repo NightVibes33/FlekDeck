@@ -143,7 +143,10 @@ actor FlekCatalogMetadata {
 /// separate; this object manages metadata and its pagination.
 @MainActor
 final class FlekCatalogListModel: ObservableObject {
-    typealias RepositorySource = FlekstoreAppsListViewModel.RepositorySource
+    enum RepositorySource: Equatable {
+        case flekstore
+        case custom(url: String)
+    }
     @Published private(set) var apps: [FSAppModel] = [] {
         didSet {
             appsStamp = CACurrentMediaTime()
@@ -360,7 +363,7 @@ final class FlekCatalogListModel: ObservableObject {
             // A failed page is retryable too. Retrying replaces the current
             // snapshot, so a transient page failure cannot strand the list.
             retryRefresh = true
-            errorMessage = "lc.flek.loadFailed".loc
+            errorMessage = NSLocalizedString("lc.flek.loadFailed", comment: "")
         }
     }
 }
