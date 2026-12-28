@@ -399,7 +399,6 @@ struct LCSettingsView: View {
                     }
                 }
                 Section {
-                    linkRow("FlekIconFlekStore", "FlekSt0re.com", action: openFlekstore)
                     linkRow("GitHub", "GitHub - LiveContainer", action: openGitHub)
                     linkRow("Twitter", "khanhduytran0", action: openTwitter)
                     linkRow("GitHub", "GitHub - Huge_Black", action: openGitHub2)
@@ -421,23 +420,6 @@ struct LCSettingsView: View {
                             sharedModel.developerMode = true
                         }
                     
-                    HStack(spacing:0){
-                        Text("Build: ")
-                            .foregroundStyle(.gray)
-                        // A Link here would take over the whole Form row and swallow
-                        // the version tap above it, so open the URL by hand instead.
-                        Text("FlekSt0re")
-                            .foregroundStyle(.blue)
-                            .contentShape(Rectangle())
-                            .onTapGesture(perform: openFlekstore)
-                    }
-                    // Centred on its own, against a version line that fills the width
-                    // to sit leading. The stack's own alignment cannot do both.
-                    .frame(maxWidth: .infinity)
-                    // The size this line has always been. Only the version below the
-                    // footer was meant to match it, and a font set here is nearer the
-                    // text than the one on the stack, so it is the one that lands.
-                    .font(.body)
                     
                 }
                 .font(.footnote)
@@ -926,14 +908,6 @@ struct LCSettingsView: View {
     }
 
     
-    func openFleksign() {
-        UIApplication.shared.open(URL(string: "https://fleksign.com")!)
-    }
-
-    func openFlekstore() {
-        UIApplication.shared.open(URL(string: "https://flekstore.com")!)
-    }
-
     func openGitHub() {
         UIApplication.shared.open(URL(string: "https://github.com/LiveContainer/LiveContainer")!)
     }
