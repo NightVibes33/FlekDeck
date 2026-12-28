@@ -522,44 +522,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             Text("lc.appBanner.deleteDataShortMsg".loc)
         }
         .task {
-            // Wire up the queue's install handler — called serially for each
-            // item that has finished downloading and is ready for extraction + signing.
-            installQueue.installHandler = { [self] item in
-                let fileURL: URL
-                var isLocalFile = false
-                if let downloaded = item.downloadedFileURL {
-                    fileURL = downloaded
-                } else if let url = URL(string: item.url), url.isFileURL {
-                    fileURL = url
-                    isLocalFile = true
-                    // Try to access security-scoped resource for local files
-                    let fm = FileManager.default
-                    if !fm.isReadableFile(atPath: url.path) {
-                        _ = url.startAccessingSecurityScopedResource()
-                    }
-                } else if let url = URL(string: item.url) {
-                    fileURL = url
-                } else {
-                    throw "lc.appList.urlInvalidError".loc
-                }
-
-                defer {
-                    if isLocalFile {
-                        fileURL.stopAccessingSecurityScopedResource()
-                        // Clean up IPA if it was imported via Inbox
-                        let fm = FileManager.default
-                        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
-                            let inboxFile = docs.appendingPathComponent("Inbox")
-                                .appendingPathComponent(fileURL.lastPathComponent)
-                            if fm.fileExists(atPath: inboxFile.path) {
-                                try? fm.removeItem(at: fileURL)
-                            }
-                        }
-                    }
-                }
-
-                try await installIpaFile(fileURL, item: item)
-            }
+            configureInstallQueue()
         }
         .alert("lc.common.error".loc, isPresented: $errorShow){
             Button("lc.common.ok".loc, action: {
@@ -734,6 +697,50 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             hasNavigationTarget: navigationTarget != nil,
             hasGameWarningTarget: gameWarningTarget != nil
         ))
+    }
+
+    private func configureInstallQueue() {
+        installQueue.installHandler = { [self] item in
+            try await installQueuedItem(item)
+        }
+    }
+
+    private func installQueuedItem(_ item: InstallItem) async throws {
+        let fileURL: URL
+        var isLocalFile = false
+
+        if let downloaded = item.downloadedFileURL {
+            fileURL = downloaded
+        } else if let url = URL(string: item.url), url.isFileURL {
+            fileURL = url
+            isLocalFile = true
+
+            let fm = FileManager.default
+            if !fm.isReadableFile(atPath: url.path) {
+                _ = url.startAccessingSecurityScopedResource()
+            }
+        } else if let url = URL(string: item.url) {
+            fileURL = url
+        } else {
+            throw "lc.appList.urlInvalidError".loc
+        }
+
+        defer {
+            if isLocalFile {
+                fileURL.stopAccessingSecurityScopedResource()
+
+                let fm = FileManager.default
+                if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+                    let inboxFile = docs.appendingPathComponent("Inbox")
+                        .appendingPathComponent(fileURL.lastPathComponent)
+                    if fm.fileExists(atPath: inboxFile.path) {
+                        try? fm.removeItem(at: fileURL)
+                    }
+                }
+            }
+        }
+
+        try await installIpaFile(fileURL, item: item)
     }
 
     private var failedInstallAlertBinding: Binding<Bool> {
