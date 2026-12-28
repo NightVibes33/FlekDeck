@@ -385,25 +385,23 @@ class MultiRepoSearchModel: ObservableObject {
         }
     }
 
-    /// Keep the work queue bounded even for hundreds of subscriptions. The
-    /// shared metadata actor also coalesces work across searches/prefetches.
+    /// Keep catalog work structured. This path runs during app startup, and
+    /// handing a captured TaskGroup through a refill closure was causing the
+    /// embedded Swift-concurrency runtime to crash in TaskGroup::offer on iOS 27.
+    /// Catalog prefetch is a warm-cache optimization, so serial work is preferable
+    /// to risking the host process during launch.
     private static func forEachCatalog(_ urls: [String],
         receive: @MainActor (String, Result<[FSAppModel], Error>) async -> Void) async {
-        await withTaskGroup(of: (String, Result<[FSAppModel], Error>).self) { group in
-            var iterator = urls.makeIterator()
-            func next() {
-                guard !Task.isCancelled, let url = iterator.next() else { return }
-                group.addTask {
-                    do { return (url, .success(try await FlekCatalogMetadata.shared.custom(url))) }
-                    catch { return (url, .failure(error)) }
-                }
+        for url in urls {
+            guard !Task.isCancelled else { return }
+            let result: Result<[FSAppModel], Error>
+            do {
+                result = .success(try await FlekCatalogMetadata.shared.custom(url))
+            } catch {
+                result = .failure(error)
             }
-            for _ in 0..<4 { next() }
-            while let (url, result) = await group.next() {
-                guard !Task.isCancelled else { group.cancelAll(); break }
-                await receive(url, result)
-                next()
-            }
+            guard !Task.isCancelled else { return }
+            await receive(url, result)
         }
     }
 
