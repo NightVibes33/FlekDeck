@@ -655,19 +655,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
-        .onDrop(of: [.url], isTargeted: nil) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, error in
-                guard let url else { return }
-                Task {
-                    guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
-                        return
-                    }
-                    await openWebView(urlString: urlToOpen)
-                }
-            }
-            return true
-        }
+        .onDrop(of: [.url], isTargeted: nil, perform: handleDroppedURLProviders)
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
             if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
                 installFromUrl(urlStr: installUrl.absoluteString)
@@ -2409,6 +2397,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             handleURL(url: link)
             isViewAppeared = true
         }
+    }
+
+    private func handleDroppedURLProviders(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first else { return false }
+
+        _ = provider.loadObject(ofClass: URL.self) { [self] url, _ in
+            guard let url else { return }
+
+            Task { [self] in
+                guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString),
+                      !urlToOpen.isEmpty else {
+                    return
+                }
+
+                await openWebView(urlString: urlToOpen)
+            }
+        }
+
+        return true
     }
 
     func promptForGeneratedIconStyle() async -> GeneratedIconStyle? {
