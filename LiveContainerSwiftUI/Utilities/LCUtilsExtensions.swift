@@ -432,7 +432,6 @@ extension LCUtils {
                     onServerMessage?("Unable to open StikDebug. Install or update StikDebug, then try again.")
                 }
             }
-        }
         } else if jitEnabler == .SideStore {
             onServerMessage?("JIT acquisition will continue in SideStore.")
             let launchURL = URL(string: "sidestore://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)")!

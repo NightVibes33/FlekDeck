@@ -507,6 +507,7 @@ struct FlekInstallerView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 
     // MARK: Content
 

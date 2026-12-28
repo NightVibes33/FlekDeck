@@ -1,2 +1,2 @@
-trigger: clean-shell-completion-20261228
-reason: build integrated clean-shell Home, catalog, settings, storage, accessibility, and identity fixes
+trigger: clean-shell-build-fix-20261228
+reason: rerun IPA after fixing installer and JIT branch syntax reported by Xcode archive
