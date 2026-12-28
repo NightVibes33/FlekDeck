@@ -1,2 +1,2 @@
-trigger: clean-shell-build-fix-20261228
-reason: rerun IPA after fixing installer and JIT branch syntax reported by Xcode archive
+trigger: clean-shell-jit-patch-fix-20261228
+reason: fix compatibility patch branch closure before rerunning IPA archive

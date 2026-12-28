@@ -170,7 +170,6 @@ new_stik_branch = r'''        } else if jitEnabler == .StikJIT || jitEnabler == 
                     onServerMessage?("Unable to open StikDebug. Install or update StikDebug, then try again.")
                 }
             }
-        }
 '''
 if host_marker in s:
     host_start = s.index(host_marker)
