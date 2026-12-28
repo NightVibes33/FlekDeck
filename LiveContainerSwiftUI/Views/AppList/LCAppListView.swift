@@ -10,6 +10,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
+private struct WebViewCoverModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var url: URL
+    let installHandler: (String) async -> Void
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $isPresented) {
+            LCWebView(
+                url: $url,
+                isPresent: $isPresented,
+                itmsServicesHandler: installHandler
+            )
+        }
+    }
+}
+
 private struct SafariCoverModifier: ViewModifier {
     @Binding var isPresented: Bool
     @Binding var url: URL
@@ -690,11 +706,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .onChange(of: jitAlert.show) { newValue in
             sharedModel.isJITModalOpen = newValue
         }
-        .fullScreenCover(isPresented: $webViewOpened) {
-            LCWebView(url: $webViewURL, isPresent: $webViewOpened, itmsServicesHandler: { urlStr in
-                await installFromPlist(urlStr: urlStr)
-            })
-        }
+        .modifier(WebViewCoverModifier(
+            isPresented: $webViewOpened,
+            url: $webViewURL,
+            installHandler: handleWebViewInstall
+        ))
         .modifier(SafariCoverModifier(isPresented: $safariViewOpened, url: $safariViewURL))
         .eraseForXcode27()
         .modifier(HelpSheetModifier(isPresented: $helpPresent))
@@ -768,6 +784,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         try await installIpaFile(fileURL, item: item)
+    }
+
+    private func handleWebViewInstall(_ urlString: String) async {
+        await installFromPlist(urlStr: urlString)
     }
 
     private func handleDeepLinkChange(_ link: URL?) {
